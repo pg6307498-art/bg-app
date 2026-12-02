@@ -26,11 +26,18 @@ def run_job(jid, steps):
                 job["log"].append(f"{i+1}. {json.dumps(s)}")
                 try:
                     if do == "goto": page.goto(s["url"], timeout=45000, wait_until="domcontentloaded")
-                    elif do == "click": page.click(s["selector"], timeout=10000)
+                    elif do == "click":
+                        if "x" in s: page.mouse.click(s["x"], s["y"])
+                        else: page.click(s["selector"], timeout=10000)
                     elif do == "type":
                         page.click(s["selector"], timeout=10000)
                         page.keyboard.type(s["text"], delay=random.randint(60, 140))
                         if s.get("enter"): page.keyboard.press("Enter")
+                    elif do == "keys":
+                        page.keyboard.type(s["text"], delay=80)
+                        if s.get("enter"): page.keyboard.press("Enter")
+                    elif do == "html":
+                        job["data"][s.get("name","html")] = [page.locator(s["selector"]).first.inner_html(timeout=10000)[:3000]]
                     elif do == "wait": page.wait_for_timeout(int(s.get("ms", 1000)))
                     elif do == "scroll": page.mouse.wheel(0, s.get("amount", 700))
                     elif do == "back": page.go_back()
