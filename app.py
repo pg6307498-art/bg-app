@@ -18,13 +18,14 @@ def run_job(jid, steps):
             b = p.chromium.launch(args=["--no-sandbox"])
             ctx = b.new_context(viewport={"width": 1100, "height": 750})
             page = ctx.new_page()
+            page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image","media","font") else r.continue_())
             for i, s in enumerate(steps):
                 if job.get("stop"):
                     job["status"] = "stopped"; break
                 do = s.get("do")
                 job["log"].append(f"{i+1}. {json.dumps(s)}")
                 try:
-                    if do == "goto": page.goto(s["url"], timeout=30000)
+                    if do == "goto": page.goto(s["url"], timeout=45000, wait_until="domcontentloaded")
                     elif do == "click": page.click(s["selector"], timeout=10000)
                     elif do == "type":
                         page.click(s["selector"], timeout=10000)
@@ -38,17 +39,17 @@ def run_job(jid, steps):
                         vals = loc.all_inner_texts() if s.get("all") else [loc.first.inner_text(timeout=10000)]
                         job["data"][s.get("name", f"step{i+1}")] = vals
                     elif do == "screenshot":
-                        pass
+                        job["screenshot"] = base64.b64encode(page.screenshot()).decode()
                     else:
                         job["log"].append(f"  unknown action: {do}")
-                    pause(page)
+                    if s.get("human"): pause(page)
                 except Exception as e:
                     job["log"].append(f"  FAILED: {str(e)[:150]}")
                     if not s.get("continue"):
                         job["status"] = "error"; break
-                job["screenshot"] = base64.b64encode(page.screenshot()).decode()
             else:
                 job["status"] = "done"
+            job["screenshot"] = base64.b64encode(page.screenshot()).decode()
             b.close()
     except Exception as e:
         job["status"] = "error"; job["log"].append(str(e)[:300])
