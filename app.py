@@ -1,0 +1,85 @@
+import os, json, base64, uuid, threading, random
+from fastapi import FastAPI, HTTPException, Header
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from playwright.sync_api import sync_playwright
+
+PASSWORD = os.getenv("APP_PASSWORD", "")
+app = FastAPI()
+jobs = {}
+
+def pause(page, a=300, b=900):
+    page.wait_for_timeout(random.randint(a, b))
+
+def run_job(jid, steps):
+    job = jobs[jid]
+    try:
+        with sync_playwright() as p:
+            b = p.chromium.launch(args=["--no-sandbox"])
+            ctx = b.new_context(viewport={"width": 1100, "height": 750})
+            page = ctx.new_page()
+            for i, s in enumerate(steps):
+                if job.get("stop"):
+                    job["status"] = "stopped"; break
+                do = s.get("do")
+                job["log"].append(f"{i+1}. {json.dumps(s)}")
+                try:
+                    if do == "goto": page.goto(s["url"], timeout=30000)
+                    elif do == "click": page.click(s["selector"], timeout=10000)
+                    elif do == "type":
+                        page.click(s["selector"], timeout=10000)
+                        page.keyboard.type(s["text"], delay=random.randint(60, 140))
+                        if s.get("enter"): page.keyboard.press("Enter")
+                    elif do == "wait": page.wait_for_timeout(int(s.get("ms", 1000)))
+                    elif do == "scroll": page.mouse.wheel(0, s.get("amount", 700))
+                    elif do == "back": page.go_back()
+                    elif do == "extract":
+                        loc = page.locator(s["selector"])
+                        vals = loc.all_inner_texts() if s.get("all") else [loc.first.inner_text(timeout=10000)]
+                        job["data"][s.get("name", f"step{i+1}")] = vals
+                    elif do == "screenshot":
+                        pass
+                    else:
+                        job["log"].append(f"  unknown action: {do}")
+                    pause(page)
+                except Exception as e:
+                    job["log"].append(f"  FAILED: {str(e)[:150]}")
+                    if not s.get("continue"):
+                        job["status"] = "error"; break
+                job["screenshot"] = base64.b64encode(page.screenshot()).decode()
+            else:
+                job["status"] = "done"
+            b.close()
+    except Exception as e:
+        job["status"] = "error"; job["log"].append(str(e)[:300])
+
+def auth(pw):
+    if PASSWORD and pw != PASSWORD:
+        raise HTTPException(401, "Wrong password")
+
+class Script(BaseModel):
+    steps: list
+
+@app.post("/api/run")
+def run(s: Script, x_password: str = Header("")):
+    auth(x_password)
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": ""}
+    threading.Thread(target=run_job, args=(jid, s.steps), daemon=True).start()
+    return {"id": jid}
+
+@app.get("/api/job/{jid}")
+def job(jid: str, x_password: str = Header("")):
+    auth(x_password)
+    if jid not in jobs: raise HTTPException(404)
+    return jobs[jid]
+
+@app.post("/api/stop/{jid}")
+def stop(jid: str, x_password: str = Header("")):
+    auth(x_password)
+    if jid in jobs: jobs[jid]["stop"] = True
+    return {"ok": True}
+
+@app.get("/")
+def index():
+    return FileResponse("static/index.html")
