@@ -91,3 +91,30 @@ def stop(jid: str, x_password: str = Header("")):
 @app.get("/")
 def index():
     return FileResponse("static/index.html")
+
+class Chat(BaseModel):
+    message: str
+
+@app.post("/api/chat")
+def chat(c: Chat, x_password: str = Header("")):
+    auth(x_password)
+    msg = c.message.replace("\n", " ")[:500]
+    steps = [
+        {"do": "goto", "url": "https://gemini.google.com/app"},
+        {"do": "wait", "ms": 8000},
+        {"do": "click", "x": 570, "y": 715},
+        {"do": "wait", "ms": 1500},
+        {"do": "keys", "text": msg},
+        {"do": "keys", "text": "", "enter": True},
+        {"do": "wait", "ms": 30000},
+        {"do": "extract", "selector": "message-content", "all": True, "name": "gemini_reply", "continue": True},
+        {"do": "extract", "selector": "body", "name": "page_text", "continue": True},
+    ]
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": ""}
+    threading.Thread(target=run_job, args=(jid, steps), daemon=True).start()
+    return {"id": jid}
+
+@app.get("/chat")
+def chat_page():
+    return FileResponse("static/chat.html")

@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chat with Gemini</title>
+<style>
+body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee}
+input,textarea,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+button{background:#d97757;border:0;font-weight:600}
+#reply{white-space:pre-wrap;background:#1b1b1b;padding:12px;border-radius:8px;margin-top:8px;line-height:1.5}
+#shot{width:100%;border-radius:8px;margin-top:8px}
+a{color:#d97757}
+</style></head><body>
+<h3>Chat with Gemini</h3>
+<input id="pw" type="password" placeholder="Password">
+<textarea id="msg" rows="3" placeholder="Type your message"></textarea>
+<button onclick="ask()">Ask Gemini</button>
+<div id="status"></div>
+<div id="reply"></div>
+<img id="shot">
+<p><a href="/">Script runner</a></p>
+<script>
+let id=null,timer=null;
+const H=()=>({"Content-Type":"application/json","x-password":pw.value});
+async function ask(){
+  reply.textContent="";shot.removeAttribute("src");
+  const r=await fetch("/api/chat",{method:"POST",headers:H(),body:JSON.stringify({message:msg.value})});
+  if(!r.ok){status.textContent="Error "+r.status;return}
+  id=(await r.json()).id;status.textContent="Working... this takes about 50 seconds";
+  clearInterval(timer);timer=setInterval(poll,2500)}
+async function poll(){
+  const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
+  if(j.screenshot)shot.src="data:image/png;base64,"+j.screenshot;
+  if(j.status==="running")return;
+  clearInterval(timer);status.textContent="Status: "+j.status;
+  const g=j.data.gemini_reply||[];
+  if(g.length){reply.textContent=g[g.length-1];return}
+  const t=(j.data.page_text||[""])[0];
+  reply.textContent=t?"Reply not found cleanly. Page text:\n\n"+t.slice(-800):"No reply found. See screenshot."}
+</script></body></html>
