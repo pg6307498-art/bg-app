@@ -24,7 +24,7 @@ async function ask(){
   reply.textContent="";shot.removeAttribute("src");
   const r=await fetch("/api/chat",{method:"POST",headers:H(),body:JSON.stringify({message:msg.value})});
   if(!r.ok){status.textContent="Error "+r.status;return}
-  id=(await r.json()).id;status.textContent="Working... this takes about 50 seconds";
+  id=(await r.json()).id;status.textContent="Working... this takes up to 2 minutes";
   clearInterval(timer);timer=setInterval(poll,2500)}
 async function poll(){
   const j=await (await fetch("/api/job/"+id,{headers:H()})).json();

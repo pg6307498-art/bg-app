@@ -38,6 +38,8 @@ def run_job(jid, steps):
                         if s.get("enter"): page.keyboard.press("Enter")
                     elif do == "html":
                         job["data"][s.get("name","html")] = [page.locator(s["selector"]).first.inner_html(timeout=10000)[:3000]]
+                    elif do == "waitfor":
+                        page.wait_for_selector(s["selector"], timeout=int(s.get("ms", 90000)))
                     elif do == "wait": page.wait_for_timeout(int(s.get("ms", 1000)))
                     elif do == "scroll": page.mouse.wheel(0, s.get("amount", 700))
                     elif do == "back": page.go_back()
@@ -106,7 +108,9 @@ def chat(c: Chat, x_password: str = Header("")):
         {"do": "wait", "ms": 1500},
         {"do": "keys", "text": msg},
         {"do": "keys", "text": "", "enter": True},
-        {"do": "wait", "ms": 30000},
+        {"do": "waitfor", "selector": "message-content", "ms": 100000, "continue": True},
+        {"do": "wait", "ms": 15000},
+        {"do": "screenshot"},
         {"do": "extract", "selector": "message-content", "all": True, "name": "gemini_reply", "continue": True},
         {"do": "extract", "selector": "body", "name": "page_text", "continue": True},
     ]
