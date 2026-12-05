@@ -215,3 +215,32 @@ def agent(t: AgentTask, x_password: str = Header("")):
 @app.get("/agent")
 def agent_page():
     return FileResponse("static/agent.html")
+
+import time, urllib.error
+OR_KEY = os.getenv("GEMINI_API_KEY", "") or OR_KEY
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+
+def llm(msgs):
+    system = msgs[0]["content"]
+    contents = []
+    for m in msgs[1:]:
+        role = "user" if m["role"] == "user" else "model"
+        if not contents and role == "model":
+            continue
+        contents.append({"role": role, "parts": [{"text": m["content"]}]})
+    body = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": contents,
+        "generationConfig": {"maxOutputTokens": 400, "responseMimeType": "application/json"},
+    }
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    for attempt in range(4):
+        req = urllib.request.Request(url, data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", "x-goog-api-key": OR_KEY})
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                return json.loads(r.read())["candidates"][0]["content"]["parts"][0]["text"]
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 3:
+                time.sleep(10 * (attempt + 1)); continue
+            raise
