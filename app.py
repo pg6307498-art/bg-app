@@ -215,3 +215,20 @@ def agent(t: AgentTask, x_password: str = Header("")):
 @app.get("/agent")
 def agent_page():
     return FileResponse("static/agent.html")
+
+import time, urllib.error
+def llm(msgs):
+    for attempt in range(5):
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps({"model": OR_MODEL, "messages": msgs, "max_tokens": 300}).encode(),
+            headers={"Authorization": "Bearer " + OR_KEY, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                time.sleep(4)
+                return json.loads(r.read())["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 4:
+                time.sleep(15 * (attempt + 1))
+                continue
+            raise
