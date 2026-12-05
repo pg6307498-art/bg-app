@@ -1,0 +1,33 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Agent</title>
+<style>
+body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee}
+input,textarea,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+button{background:#d97757;border:0;font-weight:600}
+#shot{width:100%;border-radius:8px;margin-top:8px}
+pre{white-space:pre-wrap;background:#1b1b1b;padding:10px;border-radius:8px;font-size:13px}
+a{color:#d97757}
+</style></head><body>
+<h3>AI Browser Agent</h3>
+<input id="pw" type="password" placeholder="Password">
+<textarea id="task" rows="3" placeholder="Task, e.g. Go to news.ycombinator.com and tell me the top 3 titles"></textarea>
+<button onclick="go()">Run agent</button>
+<button onclick="stop()" style="background:#444">Stop</button>
+<div id="status"></div><img id="shot"><pre id="out"></pre>
+<p><a href="/">Script runner</a></p>
+<script>
+let id=null,timer=null;
+const H=()=>({"Content-Type":"application/json","x-password":pw.value});
+async function go(){
+  const r=await fetch("/api/agent",{method:"POST",headers:H(),body:JSON.stringify({task:task.value})});
+  if(!r.ok){status.textContent="Error "+r.status+" "+(await r.text());return}
+  id=(await r.json()).id;clearInterval(timer);timer=setInterval(poll,2500)}
+async function poll(){
+  const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
+  status.textContent="Status: "+j.status;
+  if(j.screenshot)shot.src="data:image/png;base64,"+j.screenshot;
+  out.textContent=j.log.join("\n")+(j.data.result?"\n\nRESULT:\n"+j.data.result:"");
+  if(j.status!=="running")clearInterval(timer)}
+async function stop(){if(id)fetch("/api/stop/"+id,{method:"POST",headers:H()})}
+</script></body></html>

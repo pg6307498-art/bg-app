@@ -122,3 +122,96 @@ def chat(c: Chat, x_password: str = Header("")):
 @app.get("/chat")
 def chat_page():
     return FileResponse("static/chat.html")
+
+import urllib.request, re
+OR_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OR_MODEL = os.getenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+AGENT_SYS = """You control a real web browser to finish the user's task.
+Each turn you get the URL and a list of interactive elements with ids.
+Reply with ONE JSON object only, no other text:
+{"action":"goto","url":"https://..."}
+{"action":"click","id":3}
+{"action":"type","id":5,"text":"...","enter":true}
+{"action":"scroll","amount":700}
+{"action":"back"}
+{"action":"done","result":"final answer"}
+Never pay, delete, or send messages unless the task clearly says so."""
+AJS = """() => {
+  let n = 0; const out = [];
+  document.querySelectorAll('a,button,input,textarea,select,[role=button]').forEach(e => {
+    const r = e.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > innerHeight) return;
+    e.setAttribute('data-aid', n);
+    out.push({id: n, tag: e.tagName.toLowerCase(),
+      text: (e.innerText || e.value || e.placeholder || e.getAttribute('aria-label') || '').trim().slice(0, 60)});
+    n++;
+  });
+  return out.slice(0, 60);
+}"""
+
+def llm(msgs):
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/chat/completions",
+        data=json.dumps({"model": OR_MODEL, "messages": msgs, "max_tokens": 300}).encode(),
+        headers={"Authorization": "Bearer " + OR_KEY, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=90) as r:
+        return json.loads(r.read())["choices"][0]["message"]["content"]
+
+def run_agent(jid, task):
+    job = jobs[jid]
+    try:
+        with sync_playwright() as p:
+            b = p.chromium.launch(args=["--no-sandbox"])
+            page = b.new_context(viewport={"width": 1100, "height": 750}).new_page()
+            page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "media", "font") else r.continue_())
+            hist = []
+            for step in range(15):
+                if job.get("stop"):
+                    job["status"] = "stopped"; break
+                els = page.evaluate(AJS) if page.url != "about:blank" else []
+                hist.append({"role": "user", "content": f"Task: {task}\nURL: {page.url}\nElements: {json.dumps(els)}"})
+                text = llm([{"role": "system", "content": AGENT_SYS}] + hist[-6:])
+                hist.append({"role": "assistant", "content": text})
+                try:
+                    a = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+                except Exception:
+                    job["log"].append("Bad reply, retrying"); continue
+                job["log"].append(json.dumps(a))
+                act = a.get("action")
+                try:
+                    if act == "goto": page.goto(a["url"], timeout=45000, wait_until="domcontentloaded")
+                    elif act == "click": page.click(f'[data-aid="{a["id"]}"]', timeout=8000)
+                    elif act == "type":
+                        page.fill(f'[data-aid="{a["id"]}"]', a["text"], timeout=8000)
+                        if a.get("enter"): page.keyboard.press("Enter")
+                    elif act == "scroll": page.mouse.wheel(0, a.get("amount", 700))
+                    elif act == "back": page.go_back()
+                    elif act == "done":
+                        job["data"]["result"] = a.get("result"); job["status"] = "done"
+                        job["screenshot"] = base64.b64encode(page.screenshot()).decode(); break
+                    page.wait_for_timeout(1500)
+                except Exception as e:
+                    job["log"].append("Action failed: " + str(e)[:120])
+                job["screenshot"] = base64.b64encode(page.screenshot()).decode()
+            else:
+                job["status"] = "max_steps"
+            b.close()
+    except Exception as e:
+        job["status"] = "error"; job["log"].append(str(e)[:300])
+
+class AgentTask(BaseModel):
+    task: str
+
+@app.post("/api/agent")
+def agent(t: AgentTask, x_password: str = Header("")):
+    auth(x_password)
+    if not OR_KEY:
+        raise HTTPException(400, "OPENROUTER_API_KEY not set")
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": ""}
+    threading.Thread(target=run_agent, args=(jid, t.task), daemon=True).start()
+    return {"id": jid}
+
+@app.get("/agent")
+def agent_page():
+    return FileResponse("static/agent.html")
