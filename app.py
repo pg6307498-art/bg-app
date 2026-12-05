@@ -15,7 +15,9 @@ def run_job(jid, steps):
     job = jobs[jid]
     try:
         with sync_playwright() as p:
+            job["now"] = "Starting browser..."
             b = p.chromium.launch(args=["--no-sandbox"])
+            job["now"] = "Browser ready"
             ctx = b.new_context(viewport={"width": 1100, "height": 750})
             page = ctx.new_page()
             page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image","media","font") else r.continue_())
@@ -24,6 +26,7 @@ def run_job(jid, steps):
                     job["status"] = "stopped"; break
                 do = s.get("do")
                 job["log"].append(f"{i+1}. {json.dumps(s)}")
+                job["now"] = f"Step {i+1}/{len(steps)}: {s.get('do')}"
                 try:
                     if do == "goto": page.goto(s["url"], timeout=45000, wait_until="domcontentloaded")
                     elif do == "click":
@@ -161,7 +164,9 @@ def run_agent(jid, task):
     job = jobs[jid]
     try:
         with sync_playwright() as p:
+            job["now"] = "Starting browser..."
             b = p.chromium.launch(args=["--no-sandbox"])
+            job["now"] = "Browser ready"
             page = b.new_context(viewport={"width": 1100, "height": 750}).new_page()
             page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "media", "font") else r.continue_())
             hist = []
@@ -170,6 +175,7 @@ def run_agent(jid, task):
                     job["status"] = "stopped"; break
                 els = page.evaluate(AJS) if page.url != "about:blank" else []
                 hist.append({"role": "user", "content": f"Task: {task}\nURL: {page.url}\nElements: {json.dumps(els)}"})
+                job["now"] = f"Step {step+1}: asking AI..."
                 text = llm([{"role": "system", "content": AGENT_SYS}] + hist[-6:])
                 hist.append({"role": "assistant", "content": text})
                 try:
@@ -178,6 +184,7 @@ def run_agent(jid, task):
                     job["log"].append("Bad reply, retrying"); continue
                 job["log"].append(json.dumps(a))
                 act = a.get("action")
+                job["now"] = f"Step {step+1}: {json.dumps(a)[:80]}"
                 try:
                     if act == "goto": page.goto(a["url"], timeout=45000, wait_until="domcontentloaded")
                     elif act == "click": page.click(f'[data-aid="{a["id"]}"]', timeout=8000)

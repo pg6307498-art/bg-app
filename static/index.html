@@ -21,16 +21,16 @@ pre{white-space:pre-wrap;background:#1b1b1b;padding:10px;border-radius:8px;font-
 <button onclick="stop()" style="background:#444">Stop</button>
 <div id="status"></div><img id="shot"><pre id="out"></pre>
 <script>
-let id=null,timer=null;
+let id=null,timer=null,t0=0;
 const H=()=>({"Content-Type":"application/json","x-password":pw.value});
 async function go(){
   let s;try{s=JSON.parse(steps.value)}catch(e){status.textContent="Invalid JSON";return}
   const r=await fetch("/api/run",{method:"POST",headers:H(),body:JSON.stringify({steps:s})});
   if(!r.ok){status.textContent="Error "+r.status;return}
-  id=(await r.json()).id;clearInterval(timer);timer=setInterval(poll,1500)}
+  id=(await r.json()).id;t0=Date.now();clearInterval(timer);timer=setInterval(poll,1500)}
 async function poll(){
   const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
-  status.textContent="Status: "+j.status;
+  status.textContent="Status: "+j.status+" | "+(j.now||"waiting")+" | "+Math.round((Date.now()-t0)/1000)+"s";
   if(j.screenshot)shot.src="data:image/png;base64,"+j.screenshot;
   out.textContent=j.log.join("\n")+"\n\nDATA:\n"+JSON.stringify(j.data,null,2);
   if(j.status!=="running")clearInterval(timer)}

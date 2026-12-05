@@ -17,15 +17,15 @@ a{color:#d97757}
 <div id="status"></div><img id="shot"><pre id="out"></pre>
 <p><a href="/">Script runner</a></p>
 <script>
-let id=null,timer=null;
+let id=null,timer=null,t0=0;
 const H=()=>({"Content-Type":"application/json","x-password":pw.value});
 async function go(){
   const r=await fetch("/api/agent",{method:"POST",headers:H(),body:JSON.stringify({task:task.value})});
   if(!r.ok){status.textContent="Error "+r.status+" "+(await r.text());return}
-  id=(await r.json()).id;clearInterval(timer);timer=setInterval(poll,2500)}
+  id=(await r.json()).id;t0=Date.now();clearInterval(timer);timer=setInterval(poll,2500)}
 async function poll(){
   const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
-  status.textContent="Status: "+j.status;
+  status.textContent="Status: "+j.status+" | "+(j.now||"waiting")+" | "+Math.round((Date.now()-t0)/1000)+"s";
   if(j.screenshot)shot.src="data:image/png;base64,"+j.screenshot;
   out.textContent=j.log.join("\n")+(j.data.result?"\n\nRESULT:\n"+j.data.result:"");
   if(j.status!=="running")clearInterval(timer)}
