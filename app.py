@@ -251,3 +251,7 @@ def llm(msgs):
             if e.code == 429 and attempt < 3:
                 time.sleep(10 * (attempt + 1)); continue
             raise
+
+@app.get("/image")
+def image_page():
+    return FileResponse("static/image.html")
