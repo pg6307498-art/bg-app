@@ -399,3 +399,58 @@ def deepimage(t: DeepReq, x_password: str = Header("")):
 @app.get("/deepimage")
 def deepimage_page():
     return FileResponse("static/deepimage.html")
+
+import tempfile
+
+class TryReq(BaseModel):
+    person: str
+    garment: str
+    desc: str = "clothing"
+
+def b64_to_file(data_url, suffix=".jpg"):
+    b64 = data_url.split(",", 1)[1] if "," in data_url else data_url
+    f = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    f.write(base64.b64decode(b64)); f.close()
+    return f.name
+
+def run_tryon(jid, pfile, gfile, desc):
+    job = jobs[jid]
+    try:
+        from gradio_client import Client, handle_file
+        job["now"] = "Connecting to try-on model..."
+        tok = os.getenv("HF_TOKEN", "")
+        space = "yisol/IDM-VTON"
+        if tok:
+            try: c = Client(space, hf_token=tok)
+            except TypeError: c = Client(space, token=tok)
+        else:
+            c = Client(space)
+        job["now"] = "Generating (can take 30-90 seconds)..."
+        res = c.predict(
+            dict={"background": handle_file(pfile), "layers": [], "composite": None},
+            garm_img=handle_file(gfile), garment_des=desc,
+            is_checked=True, is_checked_crop=False, denoise_steps=30, seed=42,
+            api_name="/tryon")
+        path = res[0] if isinstance(res, (list, tuple)) else res
+        with open(path, "rb") as f:
+            job["data"]["image"] = base64.b64encode(f.read()).decode()
+        job["data"]["mime"] = "image/png"
+        job["status"] = "done"; job["now"] = "Done"
+    except Exception as e:
+        job["status"] = "error"; job["log"].append(str(e)[:400])
+    finally:
+        for p in (pfile, gfile):
+            try: os.remove(p)
+            except Exception: pass
+
+@app.post("/api/tryon")
+def tryon(t: TryReq, x_password: str = Header("")):
+    auth(x_password)
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Starting"}
+    threading.Thread(target=run_tryon, args=(jid, b64_to_file(t.person), b64_to_file(t.garment), t.desc[:100] or "clothing"), daemon=True).start()
+    return {"id": jid}
+
+@app.get("/tryon")
+def tryon_page():
+    return FileResponse("static/tryon.html")
