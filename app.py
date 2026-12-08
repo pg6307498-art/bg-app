@@ -43,6 +43,7 @@ def run_job(jid, steps):
                         job["data"][s.get("name","html")] = [page.locator(s["selector"]).first.inner_html(timeout=10000)[:3000]]
                     elif do == "waitfor":
                         page.wait_for_selector(s["selector"], timeout=int(s.get("ms", 90000)))
+                    elif do == "images": page.unroute("**/*")
                     elif do == "wait": page.wait_for_timeout(int(s.get("ms", 1000)))
                     elif do == "scroll": page.mouse.wheel(0, s.get("amount", 700))
                     elif do == "back": page.go_back()
