@@ -368,6 +368,9 @@ def deep_worker():
             job["data"]["mime"] = mime
             job["status"] = "done"
             job["now"] = "Done"
+            try: ctx.close()
+            except Exception: pass
+            page = None
         except Exception as e:
             job["status"] = "error"
             job["log"].append(str(e)[:300])
