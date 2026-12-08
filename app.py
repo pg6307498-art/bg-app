@@ -255,3 +255,32 @@ def llm(msgs):
 @app.get("/image")
 def image_page():
     return FileResponse("static/image.html")
+
+import urllib.request, urllib.error
+
+class GImgReq(BaseModel):
+    prompt: str
+
+@app.post("/api/geminiimage")
+def gemini_image(t: GImgReq, x_password: str = Header("")):
+    auth(x_password)
+    key = os.getenv("GEMINI_API_KEY", "")
+    model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+    if not key:
+        raise HTTPException(400, "GEMINI_API_KEY not set")
+    body = {"contents": [{"parts": [{"text": t.prompt[:1000]}]}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]}}
+    req = urllib.request.Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise HTTPException(502, e.read().decode()[:300])
+    for part in data["candidates"][0]["content"]["parts"]:
+        inline = part.get("inlineData") or part.get("inline_data")
+        if inline:
+            return {"image": inline["data"], "mime": inline.get("mimeType") or inline.get("mime_type", "image/png")}
+    raise HTTPException(502, "No image returned: " + json.dumps(data)[:300])

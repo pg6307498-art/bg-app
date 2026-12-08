@@ -3,24 +3,28 @@
 <title>Image Maker</title>
 <style>
 body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee}
-textarea,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+input,textarea,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
 button{background:#d97757;border:0;font-weight:600}
 #img{width:100%;border-radius:8px;margin-top:8px;display:none}
 a{color:#d97757}
 </style></head><body>
-<h3>Image Maker</h3>
+<h3>Image Maker (Gemini)</h3>
+<input id="pw" type="password" placeholder="Password">
 <textarea id="p" rows="3" placeholder="e.g. a cat flying in the sky"></textarea>
 <button onclick="make()">Generate</button>
 <div id="st"></div>
 <img id="img">
 <p><a href="/">Script runner</a> | <a href="/agent">Agent</a></p>
 <script>
-function make(){
+async function make(){
   const q=p.value.trim(); if(!q) return;
-  st.textContent="Generating... this can take 10-30 seconds";
-  img.style.display="none";
-  img.onload=()=>{st.textContent="Done. Press and hold the image to save it.";img.style.display="block"};
-  img.onerror=()=>{st.textContent="The image service failed or is busy. Try again in a minute."};
-  img.src="https://image.pollinations.ai/prompt/"+encodeURIComponent(q)+"?width=768&height=768&nologo=true&seed="+Math.floor(Math.random()*1e6);
+  st.textContent="Generating...";img.style.display="none";
+  try{
+    const r=await fetch("/api/geminiimage",{method:"POST",headers:{"Content-Type":"application/json","x-password":pw.value},body:JSON.stringify({prompt:q})});
+    if(!r.ok){st.textContent="Error "+r.status+": "+(await r.text()).slice(0,300);return}
+    const j=await r.json();
+    img.src="data:"+j.mime+";base64,"+j.image;img.style.display="block";
+    st.textContent="Done. Press and hold the image to save it.";
+  }catch(e){st.textContent="Failed: "+e}
 }
 </script></body></html>
