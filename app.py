@@ -358,6 +358,20 @@ def deep_worker():
             if browser is None:
                 job["now"] = "Starting browser..."
                 browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            if job.get("kind") == "chat":
+                tctx = browser.new_context(viewport={"width": 1000, "height": 800})
+                try:
+                    deep_chat(tctx, job)
+                    job["status"] = "done"; job["now"] = "Done"
+                except Exception as e:
+                    job["status"] = "error"; job["log"].append(str(e)[:300])
+                finally:
+                    try: tctx.close()
+                    except Exception: pass
+                    for k in ("pfile", "gfile"):
+                        try: os.remove(job.get(k, ""))
+                        except Exception: pass
+                continue
             if job.get("kind") == "tryon":
                 tctx = browser.new_context(viewport={"width": 1000, "height": 800})
                 try:
@@ -574,3 +588,100 @@ def pick_img(data, url):
     if data:
         return b64_to_file(data)
     raise HTTPException(400, "Missing photo")
+
+def deep_chat(ctx, job):
+    page = ctx.new_page()
+    page.route("**/*", deep_route)
+    try:
+        job["now"] = "Opening DeepAI chat..."
+        page.goto("https://deepai.org/chat", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_selector("textarea, [contenteditable='true']", state="visible", timeout=45000)
+        page.wait_for_timeout(1500)
+        files = [job["pfile"]] + ([job["gfile"]] if job.get("gfile") else [])
+        job["now"] = "Uploading photos..."
+        done = False
+        inp = page.locator("input[type=file]")
+        if inp.count() > 0:
+            try:
+                inp.first.set_input_files(files); done = True
+            except Exception:
+                try:
+                    inp.first.set_input_files(files[:1]); done = True
+                except Exception:
+                    pass
+        if not done:
+            for sel in ("[aria-label*='ttach' i]", "[aria-label*='pload' i]", "button:has-text('Upload')",
+                        "[title*='ttach' i]", "[title*='pload' i]"):
+                loc = page.locator(sel + ":visible").first
+                if loc.count() == 0:
+                    continue
+                try:
+                    with page.expect_file_chooser(timeout=5000) as fc:
+                        loc.click()
+                    fc.value.set_files(files); done = True; break
+                except Exception:
+                    continue
+        if not done:
+            raise Exception("Could not find an upload button on DeepAI chat")
+        page.wait_for_timeout(4000)
+        if page.locator("text=Please sign up or login").first.is_visible():
+            raise Exception("DeepAI says: Please sign up or login")
+        before = set(page.evaluate(FIND_IMG))
+        base_len = len(page.inner_text("body"))
+        job["now"] = "Sending prompt..."
+        field = page.locator("textarea:visible, [contenteditable='true']:visible").first
+        field.click()
+        page.keyboard.insert_text(job["prompt"])
+        page.keyboard.press("Enter")
+        job["now"] = "Waiting for reply..."
+        end = time.time() + 120
+        last = -1
+        stable = 0
+        while time.time() < end:
+            if job.get("stop"):
+                raise Exception("stopped")
+            new = [x for x in page.evaluate(FIND_IMG) if x not in before]
+            if new:
+                img, mime = deep_fetch(ctx, new[-1])
+                job["data"]["image"] = img
+                job["data"]["mime"] = mime
+                break
+            if page.locator("text=Please sign up or login").first.is_visible():
+                raise Exception("DeepAI says: Please sign up or login")
+            n = len(page.inner_text("body"))
+            if n > base_len + 20 and n == last:
+                stable += 1
+                if stable >= 8:
+                    break
+            else:
+                stable = 0
+            last = n
+            page.wait_for_timeout(800)
+        job["data"]["text"] = page.inner_text("body")[-1500:]
+    finally:
+        try:
+            job["screenshot"] = base64.b64encode(page.screenshot(timeout=15000)).decode()
+        except Exception:
+            pass
+
+class DChatReq(BaseModel):
+    person: str
+    garment: str = ""
+    prompt: str = "Make the person in the first photo wear the clothing from the second photo. Keep the face, body, pose and background the same."
+
+@app.post("/api/deepchat")
+def deepchat(t: DChatReq, x_password: str = Header("")):
+    auth(x_password)
+    if not DEEP_STARTED:
+        DEEP_STARTED.append(1)
+        threading.Thread(target=deep_worker, daemon=True).start()
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Queued",
+                 "kind": "chat", "pfile": b64_to_file(t.person),
+                 "gfile": b64_to_file(t.garment) if t.garment else "", "prompt": t.prompt[:500]}
+    DQ.put((jid, ""))
+    return {"id": jid}
+
+@app.get("/deepchat")
+def deepchat_page():
+    return FileResponse("static/deepchat.html")
