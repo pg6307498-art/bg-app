@@ -285,3 +285,114 @@ def gemini_image(t: GImgReq, x_password: str = Header("")):
         if inline:
             return {"image": inline["data"], "mime": inline.get("mimeType") or inline.get("mime_type", "image/png")}
     raise HTTPException(502, "No image returned: " + json.dumps(data)[:300])
+
+import queue, time
+DQ = queue.Queue()
+DEEP_STARTED = []
+BLOCK = ("googletagmanager", "google-analytics", "doubleclick", "googlesyndication", "adservice",
+         "facebook.net", "hotjar", "clarity.ms", "pagead", "taboola", "outbrain",
+         "amazon-adsystem", "criteo", "scorecardresearch")
+FIND_IMG = """() => [...document.images].filter(i => {
+  const r = i.getBoundingClientRect();
+  return i.complete && i.naturalWidth >= 400 && r.width >= 250 && r.height >= 250 && i.offsetParent !== null
+    && !/\\/static\\/|thumb|showcase|loading\\.svg/.test(i.src);
+}).map(i => i.src)"""
+
+def deep_route(route):
+    req = route.request
+    u = req.url
+    if req.resource_type in ("font", "media") or any(b in u for b in BLOCK) or ("deepai.org/static/" in u and req.resource_type == "image"):
+        return route.abort()
+    return route.continue_()
+
+def deep_setup(browser):
+    ctx = browser.new_context(viewport={"width": 1000, "height": 800})
+    page = ctx.new_page()
+    page.route("**/*", deep_route)
+    page.goto("https://deepai.org/machine-learning-model/text2img", wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_selector("textarea", state="visible", timeout=45000)
+    page.wait_for_timeout(1500)
+    return ctx, page
+
+def deep_gen(page, prompt, job):
+    job["now"] = "Typing prompt..."
+    before = set(page.evaluate(FIND_IMG))
+    page.locator("textarea:visible").first.fill(prompt)
+    job["now"] = "Clicking Generate..."
+    page.locator("button:visible:has-text('Generate')").first.click(timeout=15000)
+    job["now"] = "Waiting for image..."
+    end = time.time() + 100
+    while time.time() < end:
+        if job.get("stop"):
+            raise Exception("stopped")
+        srcs = [s for s in page.evaluate(FIND_IMG) if s not in before]
+        if srcs:
+            return srcs[-1]
+        for t in ("Out of credits", "An error occurred", "An error has occurred", "Please sign up or login"):
+            if page.locator(f"text={t}").first.is_visible():
+                raise Exception("DeepAI says: " + t)
+        page.wait_for_timeout(700)
+    raise Exception("Timed out waiting for the image")
+
+def deep_fetch(ctx, src):
+    if src.startswith("data:"):
+        head, b64 = src.split(",", 1)
+        return b64, (head[5:].split(";")[0] or "image/png")
+    r = ctx.request.get(src, timeout=60000)
+    return base64.b64encode(r.body()).decode(), r.headers.get("content-type", "image/png")
+
+def deep_worker():
+    pw = sync_playwright().start()
+    browser = ctx = page = None
+    while True:
+        try:
+            jid, prompt = DQ.get(timeout=600)
+        except queue.Empty:
+            if browser:
+                try: browser.close()
+                except Exception: pass
+                browser = ctx = page = None
+            continue
+        job = jobs[jid]
+        try:
+            if browser is None:
+                job["now"] = "Starting browser..."
+                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            if page is None or page.is_closed():
+                job["now"] = "Opening DeepAI..."
+                ctx, page = deep_setup(browser)
+            src = deep_gen(page, prompt, job)
+            job["now"] = "Downloading image..."
+            img, mime = deep_fetch(ctx, src)
+            job["data"]["image"] = img
+            job["data"]["mime"] = mime
+            job["status"] = "done"
+            job["now"] = "Done"
+        except Exception as e:
+            job["status"] = "error"
+            job["log"].append(str(e)[:300])
+            try: job["screenshot"] = base64.b64encode(page.screenshot(timeout=15000)).decode()
+            except Exception: pass
+            try: ctx.close()
+            except Exception: pass
+            page = None
+            if "closed" in str(e).lower() or "crash" in str(e).lower():
+                browser = None
+
+class DeepReq(BaseModel):
+    prompt: str
+
+@app.post("/api/deepimage")
+def deepimage(t: DeepReq, x_password: str = Header("")):
+    auth(x_password)
+    if not DEEP_STARTED:
+        DEEP_STARTED.append(1)
+        threading.Thread(target=deep_worker, daemon=True).start()
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Queued"}
+    DQ.put((jid, t.prompt.strip()[:500]))
+    return {"id": jid}
+
+@app.get("/deepimage")
+def deepimage_page():
+    return FileResponse("static/deepimage.html")

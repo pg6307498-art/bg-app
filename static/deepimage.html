@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeepAI Image</title>
+<style>
+body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee}
+input,textarea,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+button{background:#d97757;border:0;font-weight:600}
+#img,#shot{width:100%;border-radius:8px;margin-top:8px;display:none}
+pre{white-space:pre-wrap;font-size:13px}
+a{color:#d97757}
+</style></head><body>
+<h3>DeepAI Image</h3>
+<input id="pw" type="password" placeholder="Password">
+<textarea id="p" rows="3" placeholder="Just type your prompt, e.g. a cow flying in the sky"></textarea>
+<button onclick="go()">Generate</button>
+<button onclick="stop()" style="background:#444">Stop</button>
+<div id="st"></div>
+<img id="img"><img id="shot"><pre id="log"></pre>
+<p><a href="/">Script runner</a> | <a href="/agent">Agent</a> | <a href="/image">Gemini image</a></p>
+<script>
+let id=null,timer=null,t0=0;
+const H=()=>({"Content-Type":"application/json","x-password":pw.value});
+async function go(){
+  const q=p.value.trim(); if(!q) return;
+  img.style.display="none";shot.style.display="none";log.textContent="";
+  const r=await fetch("/api/deepimage",{method:"POST",headers:H(),body:JSON.stringify({prompt:q})});
+  if(!r.ok){st.textContent="Error "+r.status;return}
+  id=(await r.json()).id;t0=Date.now();clearInterval(timer);timer=setInterval(poll,1000)}
+async function poll(){
+  const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
+  const s=Math.round((Date.now()-t0)/1000);
+  st.textContent="Status: "+j.status+" | "+(j.now||"")+" | "+s+"s";
+  if(j.status==="running")return;
+  clearInterval(timer);
+  if(j.data.image){img.src="data:"+j.data.mime+";base64,"+j.data.image;img.style.display="block";st.textContent="Done in "+s+"s. Press and hold the image to save it."}
+  else{log.textContent=j.log.join("\n");if(j.screenshot){shot.src="data:image/png;base64,"+j.screenshot;shot.style.display="block"}}}
+async function stop(){if(id)fetch("/api/stop/"+id,{method:"POST",headers:H()})}
+</script></body></html>
