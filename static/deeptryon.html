@@ -1,0 +1,49 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Try-On (DeepAI)</title>
+<style>
+body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee}
+input,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+button{background:#d97757;border:0;font-weight:600}
+label{display:block;margin-top:10px;font-weight:600}
+.pv{width:48%;border-radius:8px;margin-top:6px;display:none}
+#out,#shot{width:100%;border-radius:8px;margin-top:8px;display:none}
+pre{white-space:pre-wrap;font-size:13px}
+a{color:#d97757}
+</style></head><body>
+<h3>Try-On (DeepAI)</h3>
+<input id="pw" type="password" placeholder="Password">
+<label>1. Your photo</label>
+<input id="pf" type="file" accept="image/*">
+<label>2. Clothing photo (optional)</label>
+<input id="gf" type="file" accept="image/*">
+<img id="pv1" class="pv"><img id="pv2" class="pv">
+<input id="desc" placeholder="Describe the clothing, e.g. blue cotton shirt">
+<button onclick="go()">Try it on</button>
+<button onclick="stop()" style="background:#444">Stop</button>
+<div id="st"></div>
+<img id="out"><img id="shot"><pre id="log"></pre>
+<p><a href="/tryon">IDM-VTON try-on</a> | <a href="/deepimage">DeepAI image</a></p>
+<script>
+let id=null,timer=null,t0=0;
+const H=()=>({"Content-Type":"application/json","x-password":pw.value});
+function load(file,max=768){return new Promise(res=>{const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const k=Math.min(1,max/Math.max(im.width,im.height));const c=document.createElement("canvas");c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext("2d").drawImage(im,0,0,c.width,c.height);res(c.toDataURL("image/jpeg",0.88))};im.src=r.result};r.readAsDataURL(file)})}
+pf.onchange=async()=>{if(pf.files[0]){pv1.src=await load(pf.files[0]);pv1.style.display="inline-block"}};
+gf.onchange=async()=>{if(gf.files[0]){pv2.src=await load(gf.files[0]);pv2.style.display="inline-block"}};
+async function go(){
+  if(!pf.files[0]){st.textContent="Choose your photo first";return}
+  out.style.display="none";shot.style.display="none";log.textContent="";st.textContent="Uploading...";
+  const body=JSON.stringify({person:await load(pf.files[0]),garment:gf.files[0]?await load(gf.files[0]):"",desc:desc.value||"clothing"});
+  const r=await fetch("/api/deeptryon",{method:"POST",headers:H(),body});
+  if(!r.ok){st.textContent="Error "+r.status;return}
+  id=(await r.json()).id;t0=Date.now();clearInterval(timer);timer=setInterval(poll,1500)}
+async function poll(){
+  const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
+  const s=Math.round((Date.now()-t0)/1000);
+  st.textContent="Status: "+j.status+" | "+(j.now||"")+" | "+s+"s";
+  if(j.status==="running")return;
+  clearInterval(timer);
+  if(j.data.image){out.src="data:"+j.data.mime+";base64,"+j.data.image;out.style.display="block";st.textContent="Done in "+s+"s. Press and hold the image to save it."}
+  else{log.textContent=j.log.join("\n");if(j.screenshot){shot.src="data:image/png;base64,"+j.screenshot;shot.style.display="block"}}}
+async function stop(){if(id)fetch("/api/stop/"+id,{method:"POST",headers:H()})}
+</script></body></html>

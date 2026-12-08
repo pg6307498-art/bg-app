@@ -358,6 +358,22 @@ def deep_worker():
             if browser is None:
                 job["now"] = "Starting browser..."
                 browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            if job.get("kind") == "tryon":
+                tctx = browser.new_context(viewport={"width": 1000, "height": 800})
+                try:
+                    img, mime = deep_tryon(tctx, job)
+                    job["data"]["image"] = img
+                    job["data"]["mime"] = mime
+                    job["status"] = "done"; job["now"] = "Done"
+                except Exception as e:
+                    job["status"] = "error"; job["log"].append(str(e)[:300])
+                finally:
+                    try: tctx.close()
+                    except Exception: pass
+                    for k in ("pfile", "gfile"):
+                        try: os.remove(job.get(k, ""))
+                        except Exception: pass
+                continue
             if page is None or page.is_closed():
                 job["now"] = "Opening DeepAI..."
                 ctx, page = deep_setup(browser)
@@ -454,3 +470,70 @@ def tryon(t: TryReq, x_password: str = Header("")):
 @app.get("/tryon")
 def tryon_page():
     return FileResponse("static/tryon.html")
+
+def deep_tryon(ctx, job):
+    page = ctx.new_page()
+    page.route("**/*", deep_route)
+    try:
+        job["now"] = "Opening DeepAI editor..."
+        page.goto("https://deepai.org/machine-learning-model/image-editor", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_selector("input[type=file]", state="attached", timeout=45000)
+        files = [job["pfile"]] + ([job["gfile"]] if job.get("gfile") else [])
+        job["now"] = "Uploading photos..."
+        inp = page.locator("input[type=file]").first
+        two = len(files) == 2
+        try:
+            inp.set_input_files(files)
+        except Exception:
+            inp.set_input_files(files[:1]); two = False
+        page.wait_for_timeout(4000)
+        desc = job.get("desc") or "clothing"
+        if two:
+            prompt = f"Make the person in the first photo wear the clothing shown in the second photo ({desc}). Keep the face, body, pose and background unchanged."
+        else:
+            prompt = f"Make the person wear {desc}. Keep the face, body, pose and background unchanged."
+        before = set(page.evaluate(FIND_IMG))
+        job["now"] = "Typing instruction..."
+        page.locator("textarea:visible").first.fill(prompt, timeout=20000)
+        job["now"] = "Clicking Generate..."
+        page.locator("button:visible:has-text('Generate')").first.click(timeout=15000)
+        job["now"] = "Waiting for result..."
+        end = time.time() + 120
+        while time.time() < end:
+            if job.get("stop"):
+                raise Exception("stopped")
+            new = [x for x in page.evaluate(FIND_IMG) if x not in before]
+            if new:
+                job["now"] = "Downloading image..."
+                return deep_fetch(ctx, new[-1])
+            for t in ("Out of credits", "An error occurred", "An error has occurred", "Consider upgrading", "Please sign up or login"):
+                if page.locator(f"text={t}").first.is_visible():
+                    raise Exception("DeepAI says: " + t)
+            page.wait_for_timeout(800)
+        raise Exception("Timed out waiting for the result")
+    except Exception:
+        try: job["screenshot"] = base64.b64encode(page.screenshot(timeout=15000)).decode()
+        except Exception: pass
+        raise
+
+class DTryReq(BaseModel):
+    person: str
+    garment: str = ""
+    desc: str = "clothing"
+
+@app.post("/api/deeptryon")
+def deeptryon(t: DTryReq, x_password: str = Header("")):
+    auth(x_password)
+    if not DEEP_STARTED:
+        DEEP_STARTED.append(1)
+        threading.Thread(target=deep_worker, daemon=True).start()
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Queued",
+                 "kind": "tryon", "pfile": b64_to_file(t.person),
+                 "gfile": b64_to_file(t.garment) if t.garment else "", "desc": t.desc[:100]}
+    DQ.put((jid, ""))
+    return {"id": jid}
+
+@app.get("/deeptryon")
+def deeptryon_page():
+    return FileResponse("static/deeptryon.html")
