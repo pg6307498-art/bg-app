@@ -15,8 +15,10 @@ a{color:#d97757}
 <input id="pw" type="password" placeholder="Password">
 <label>1. Your photo (full body or upper body, facing front)</label>
 <input id="pf" type="file" accept="image/*">
+<input id="pu" placeholder="...or paste a direct link to your photo (.jpg or .png)">
 <label>2. Clothing photo (the garment alone, plain background)</label>
 <input id="gf" type="file" accept="image/*">
+<input id="gu" placeholder="...or paste a direct link to the clothing photo">
 <img id="pv1" class="pv"><img id="pv2" class="pv">
 <input id="desc" placeholder="Describe the clothing, e.g. blue cotton shirt">
 <button onclick="go()">Try it on</button>
@@ -30,11 +32,11 @@ function load(file,max=768){return new Promise(res=>{const r=new FileReader();r.
 pf.onchange=async()=>{if(pf.files[0]){pv1.src=await load(pf.files[0]);pv1.style.display="inline-block"}};
 gf.onchange=async()=>{if(gf.files[0]){pv2.src=await load(gf.files[0]);pv2.style.display="inline-block"}};
 async function go(){
-  if(!pf.files[0]||!gf.files[0]){st.textContent="Choose both photos first";return}
+  if((!pf.files[0]&&!pu.value.trim())||(!gf.files[0]&&!gu.value.trim())){st.textContent="Add both photos (upload or link)";return}
   out.style.display="none";log.textContent="";st.textContent="Uploading...";
-  const body=JSON.stringify({person:await load(pf.files[0]),garment:await load(gf.files[0]),desc:desc.value||"clothing"});
+  const body=JSON.stringify({person:pf.files[0]?await load(pf.files[0]):"",garment:gf.files[0]?await load(gf.files[0]):"",person_url:pu.value.trim(),garment_url:gu.value.trim(),desc:desc.value||"clothing"});
   const r=await fetch("/api/tryon",{method:"POST",headers:H(),body});
-  if(!r.ok){st.textContent="Error "+r.status;return}
+  if(!r.ok){st.textContent="Error "+r.status+": "+(await r.text()).slice(0,200);return}
   id=(await r.json()).id;t0=Date.now();clearInterval(timer);timer=setInterval(poll,1500)}
 async function poll(){
   const j=await (await fetch("/api/job/"+id,{headers:H()})).json();

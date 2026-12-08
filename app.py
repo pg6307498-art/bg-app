@@ -419,8 +419,10 @@ def deepimage_page():
 import tempfile
 
 class TryReq(BaseModel):
-    person: str
-    garment: str
+    person: str = ""
+    garment: str = ""
+    person_url: str = ""
+    garment_url: str = ""
     desc: str = "clothing"
 
 def b64_to_file(data_url, suffix=".jpg"):
@@ -464,7 +466,7 @@ def tryon(t: TryReq, x_password: str = Header("")):
     auth(x_password)
     jid = uuid.uuid4().hex[:8]
     jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Starting"}
-    threading.Thread(target=run_tryon, args=(jid, b64_to_file(t.person), b64_to_file(t.garment), t.desc[:100] or "clothing"), daemon=True).start()
+    threading.Thread(target=run_tryon, args=(jid, pick_img(t.person, t.person_url), pick_img(t.garment, t.garment_url), t.desc[:100] or "clothing"), daemon=True).start()
     return {"id": jid}
 
 @app.get("/tryon")
@@ -537,3 +539,38 @@ def deeptryon(t: DTryReq, x_password: str = Header("")):
 @app.get("/deeptryon")
 def deeptryon_page():
     return FileResponse("static/deeptryon.html")
+
+
+import ipaddress, socket
+from urllib.parse import urlparse
+
+def fetch_url_to_file(url):
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise HTTPException(400, "Bad image link")
+    for ai in socket.getaddrinfo(u.hostname, None):
+        ip = ipaddress.ip_address(ai[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            raise HTTPException(400, "Link not allowed")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            if not r.headers.get("Content-Type", "").startswith("image/"):
+                raise HTTPException(400, "Link is not a direct image file")
+            data = r.read(8_000_001)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, "Could not download the link: " + str(e)[:100])
+    if len(data) > 8_000_000:
+        raise HTTPException(400, "Image too large (8 MB max)")
+    f = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
+    f.write(data); f.close()
+    return f.name
+
+def pick_img(data, url):
+    if url.strip():
+        return fetch_url_to_file(url.strip())
+    if data:
+        return b64_to_file(data)
+    raise HTTPException(400, "Missing photo")
