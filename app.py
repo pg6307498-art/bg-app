@@ -358,6 +358,11 @@ def deep_worker():
             if browser is None:
                 job["now"] = "Starting browser..."
                 browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            if job.get("kind") == "wear":
+                job["now"] = "Gemini is describing the clothing..."
+                job["prompt"] = gemini_wear_prompt(job)
+                job["data"]["prompt"] = job["prompt"]
+                job["kind"] = "chat"
             if job.get("kind") == "chat":
                 tctx = browser.new_context(viewport={"width": 1000, "height": 800})
                 try:
@@ -762,3 +767,66 @@ def deepoutfit(t: OutfitReq, x_password: str = Header("")):
 @app.get("/deepoutfit")
 def deepoutfit_page():
     return FileResponse("static/deepoutfit.html")
+
+import tempfile
+
+def wtmp(data_url):
+    b64 = data_url.split(",", 1)[1] if "," in data_url else data_url
+    f = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
+    f.write(base64.b64decode(b64)); f.close()
+    return f.name
+
+WEAR_INSTR = """Image 1 is a piece of clothing. Describe it precisely so an image editor can recreate it on a person: garment type, exact colors, fabric and texture, pattern or print, neckline, sleeves, length, fit, buttons, zips, pockets, logos or text, and small details.
+Reply with ONLY one instruction under 80 words, starting exactly with: Edit this photo: make the person wear
+then your garment description, then end with: Keep the face, body, pose, hair and background exactly the same.
+{note}"""
+
+def gemini_wear_prompt(job):
+    key = os.getenv("GEMINI_API_KEY", "")
+    model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+    if not key:
+        raise Exception("GEMINI_API_KEY is not set in Render")
+    try:
+        text = WEAR_INSTR.replace("{note}", ("Extra request: " + job["note"]) if job.get("note") else "")
+        with open(job["gfile"], "rb") as f:
+            img = base64.b64encode(f.read()).decode()
+        body = {"contents": [{"role": "user", "parts": [{"text": text}, {"inlineData": {"mimeType": "image/jpeg", "data": img}}]}],
+                "generationConfig": {"maxOutputTokens": 800}}
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            raise Exception("Gemini error " + str(e.code) + ": " + e.read().decode()[:200])
+        txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip().strip('"')
+        if not txt:
+            raise Exception("Gemini returned no prompt")
+        return txt[:600]
+    finally:
+        try: os.remove(job.get("gfile", ""))
+        except Exception: pass
+        job["gfile"] = ""
+
+class WearReq(BaseModel):
+    person: str
+    garment: str
+    note: str = ""
+
+@app.post("/api/deepwear")
+def deepwear(t: WearReq, x_password: str = Header("")):
+    auth(x_password)
+    if not DEEP_STARTED:
+        DEEP_STARTED.append(1)
+        threading.Thread(target=deep_worker, daemon=True).start()
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Queued",
+                 "kind": "wear", "pfile": wtmp(t.person), "gfile": wtmp(t.garment), "note": t.note[:200]}
+    DQ.put((jid, ""))
+    return {"id": jid}
+
+@app.get("/deepwear")
+def deepwear_page():
+    return FileResponse("static/deepwear.html")

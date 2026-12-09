@@ -1,0 +1,53 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wear it (DeepAI chat)</title>
+<style>
+body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee}
+input,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+button{background:#d97757;border:0;font-weight:600}
+label{display:block;margin-top:10px;font-weight:600}
+.pv{width:48%;border-radius:8px;margin-top:6px;display:none}
+#out,#shot{width:100%;border-radius:8px;margin-top:8px;display:none}
+#pr{background:#1b1b1b;padding:10px;border-radius:8px;margin-top:8px;display:none;white-space:pre-wrap;font-size:14px}
+pre{white-space:pre-wrap;font-size:13px}
+a{color:#d97757}
+</style></head><body>
+<h3>Wear it (Gemini + DeepAI chat)</h3>
+<input id="pw" type="password" placeholder="Password">
+<label>1. Your photo (goes to DeepAI chat)</label>
+<input id="pf" type="file" accept="image/*">
+<label>2. Clothing photo (only Gemini sees it)</label>
+<input id="gf" type="file" accept="image/*">
+<img id="pv1" class="pv"><img id="pv2" class="pv">
+<input id="note" placeholder="Extra request (optional)">
+<button onclick="go()">Make me wear it</button>
+<button onclick="stop()" style="background:#444">Stop</button>
+<div id="st"></div>
+<div id="pr"></div>
+<img id="out"><pre id="log"></pre><img id="shot">
+<p><a href="/tryon">IDM-VTON try-on</a> | <a href="/deepchat">DeepAI chat (2 photos)</a></p>
+<script>
+let id=null,timer=null,t0=0;
+const H=()=>({"Content-Type":"application/json","x-password":pw.value});
+function load(file,max=768){return new Promise(res=>{const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const k=Math.min(1,max/Math.max(im.width,im.height));const c=document.createElement("canvas");c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext("2d").drawImage(im,0,0,c.width,c.height);res(c.toDataURL("image/jpeg",0.88))};im.src=r.result};r.readAsDataURL(file)})}
+pf.onchange=async()=>{if(pf.files[0]){pv1.src=await load(pf.files[0]);pv1.style.display="inline-block"}};
+gf.onchange=async()=>{if(gf.files[0]){pv2.src=await load(gf.files[0]);pv2.style.display="inline-block"}};
+async function go(){
+  if(!pf.files[0]||!gf.files[0]){st.textContent="Choose both photos first";return}
+  out.style.display="none";shot.style.display="none";pr.style.display="none";log.textContent="";st.textContent="Uploading...";
+  const body=JSON.stringify({person:await load(pf.files[0]),garment:await load(gf.files[0]),note:note.value});
+  const r=await fetch("/api/deepwear",{method:"POST",headers:H(),body});
+  if(!r.ok){st.textContent="Error "+r.status;return}
+  id=(await r.json()).id;t0=Date.now();clearInterval(timer);timer=setInterval(poll,1500)}
+async function poll(){
+  const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
+  const s=Math.round((Date.now()-t0)/1000);
+  st.textContent="Status: "+j.status+" | "+(j.now||"")+" | "+s+"s";
+  if(j.data.prompt){pr.textContent="Prompt from Gemini:\n"+j.data.prompt;pr.style.display="block"}
+  if(j.status==="running")return;
+  clearInterval(timer);
+  if(j.data.image){out.src="data:"+j.data.mime+";base64,"+j.data.image;out.style.display="block"}
+  log.textContent=(j.log.join("\n")+"\n"+(j.data.text?"Page text (end):\n"+j.data.text:"")).trim();
+  if(j.screenshot){shot.src="data:image/png;base64,"+j.screenshot;shot.style.display="block"}}
+async function stop(){if(id)fetch("/api/stop/"+id,{method:"POST",headers:H()})}
+</script></body></html>
