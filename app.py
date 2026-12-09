@@ -388,6 +388,10 @@ def deep_worker():
                         try: os.remove(job.get(k, ""))
                         except Exception: pass
                 continue
+            if job.get("kind") == "outfit":
+                job["now"] = "Gemini is writing the prompt..."
+                prompt = gemini_outfit_prompt(job)
+                job["data"]["prompt"] = prompt
             if page is None or page.is_closed():
                 job["now"] = "Opening DeepAI..."
                 ctx, page = deep_setup(browser)
@@ -685,3 +689,76 @@ def deepchat(t: DChatReq, x_password: str = Header("")):
 @app.get("/deepchat")
 def deepchat_page():
     return FileResponse("static/deepchat.html")
+
+import tempfile
+
+def save_tmp(data_url):
+    b64 = data_url.split(",", 1)[1] if "," in data_url else data_url
+    f = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
+    f.write(base64.b64decode(b64)); f.close()
+    return f.name
+
+OUTFIT_INSTR = """You write prompts for a text-to-image model.
+Image 1 is a piece of clothing. Describe it precisely: garment type, exact colors, fabric and texture, pattern or print, neckline, sleeves, length, fit, buttons, zips, pockets, logos or text, and any small details.
+{person}
+Reply with ONLY the final prompt, plain text, under 90 words, in this form: "Full-body realistic photo of {who} wearing <your precise garment description>, standing, plain studio background, natural light, sharp focus."
+{note}"""
+
+def gemini_outfit_prompt(job):
+    key = os.getenv("GEMINI_API_KEY", "")
+    model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+    if not key:
+        raise Exception("GEMINI_API_KEY is not set in Render")
+    try:
+        has_person = bool(job.get("pfile"))
+        if has_person:
+            person = "Image 2 is the person who will wear it. Describe, in a few words only, the hair color, length and style, skin tone, apparent build, and age range. Do not identify who the person is."
+            who = "a person with those features"
+        else:
+            person = ""
+            who = "a person"
+        text = OUTFIT_INSTR.replace("{person}", person).replace("{who}", who).replace("{note}", ("Extra request: " + job["note"]) if job.get("note") else "")
+        parts = [{"text": text}]
+        for path in [job["gfile"]] + ([job["pfile"]] if has_person else []):
+            with open(path, "rb") as f:
+                parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(f.read()).decode()}})
+        body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": 800}}
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            raise Exception("Gemini error " + str(e.code) + ": " + e.read().decode()[:200])
+        txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip().strip('"')
+        if not txt:
+            raise Exception("Gemini returned no prompt")
+        return txt[:480]
+    finally:
+        for k in ("pfile", "gfile"):
+            try: os.remove(job.get(k, ""))
+            except Exception: pass
+
+class OutfitReq(BaseModel):
+    garment: str
+    person: str = ""
+    note: str = ""
+
+@app.post("/api/deepoutfit")
+def deepoutfit(t: OutfitReq, x_password: str = Header("")):
+    auth(x_password)
+    if not DEEP_STARTED:
+        DEEP_STARTED.append(1)
+        threading.Thread(target=deep_worker, daemon=True).start()
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Queued",
+                 "kind": "outfit", "gfile": save_tmp(t.garment),
+                 "pfile": save_tmp(t.person) if t.person else "", "note": t.note[:200]}
+    DQ.put((jid, ""))
+    return {"id": jid}
+
+@app.get("/deepoutfit")
+def deepoutfit_page():
+    return FileResponse("static/deepoutfit.html")
