@@ -976,7 +976,7 @@ def run_kaggle(jid, person, garments, desc):
             st = m.group(1).split(".")[-1].lower() if m else "unknown"
             if not m:
                 low = txt.lower()
-                for w in ("complete", "running", "queued"):
+                for w in ("complete", "error", "cancel", "running", "queued"):
                     if w in low:
                         st = w
                         break
