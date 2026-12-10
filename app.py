@@ -954,7 +954,7 @@ def run_kaggle(jid, person, garments, desc):
         open(base + "/kernel/script.py", "w").write(script)
         ref = user + "/tryon-" + jid
         meta = {"id": ref, "title": "tryon " + jid, "code_file": "script.py", "language": "python",
-                "kernel_type": "script", "is_private": "true", "enable_gpu": "true", "machine_shape": "NvidiaTeslaP100", "enable_internet": "true",
+                "kernel_type": "script", "is_private": "true", "enable_gpu": "true", "machine_shape": "NvidiaTeslaP100", "machine_shape": "NvidiaTeslaP100", "enable_internet": "true",
                 "dataset_sources": [], "competition_sources": [], "kernel_sources": [], "model_sources": []}
         open(base + "/kernel/kernel-metadata.json", "w").write(json.dumps(meta))
         job["now"] = "Pushing notebook to Kaggle..."
