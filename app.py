@@ -1031,7 +1031,10 @@ def kaggle_fetch(t: KFetch, x_password: str = Header("")):
     jobs[jid] = {"status": "running", "log": [], "data": {"ref": ref}, "screenshot": "", "now": "Downloading results..."}
     def work():
         try:
-            k_collect(jid, ref, KDIR + "/" + jid)
+            rc, txt = k_run(["kernels", "status", ref])
+            jobs[jid]["log"].append("Kaggle status: " + txt[-300:])
+            rc, txt = k_collect(jid, ref, KDIR + "/" + jid)
+            jobs[jid]["log"].append("Download: " + txt[-300:])
             n = jobs[jid]["data"].get("count", 0)
             jobs[jid]["status"] = "done" if n else "error"
             jobs[jid]["now"] = "Done: %d images" % n
