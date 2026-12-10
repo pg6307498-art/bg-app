@@ -974,6 +974,12 @@ def run_kaggle(jid, person, garments, desc):
             rc, txt = k_run(["kernels", "status", ref])
             m = re.search(r'status\s+"([^"]+)"', txt)
             st = m.group(1).split(".")[-1].lower() if m else "unknown"
+            if not m:
+                low = txt.lower()
+                for w in ("complete", "running", "queued"):
+                    if w in low:
+                        st = w
+                        break
             job["now"] = "Kaggle: %s | %d min" % (st, int((time.time() - t0) / 60))
             bad = bad + 1 if st == "unknown" else 0
             if bad >= 5:
