@@ -836,6 +836,7 @@ from fastapi.responses import Response
 
 KDIR = "/tmp/kjobs"
 KFILES = {}
+KBIN = "/opt/kg/bin/kaggle" if os.path.exists("/opt/kg/bin/kaggle") else "kaggle"
 
 KSCRIPT = r'''
 import os, sys, json, base64, subprocess, shutil
@@ -907,7 +908,7 @@ finally:
 
 def k_run(args, timeout=900):
     try:
-        r = subprocess.run(["kaggle"] + args, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([KBIN] + args, capture_output=True, text=True, timeout=timeout)
         return r.returncode, (r.stdout + "\n" + r.stderr).strip()
     except Exception as e:
         return 1, "kaggle CLI error: " + str(e)
@@ -946,7 +947,7 @@ def run_kaggle(jid, person, garments, desc):
     job = jobs[jid]
     base = KDIR + "/" + jid
     try:
-        user = os.getenv("KAGGLE_USERNAME", "")
+        user = os.getenv("KAGGLE_USER") or os.getenv("KAGGLE_USERNAME", "")
         os.makedirs(base + "/kernel", exist_ok=True)
         data = {"person": k_strip(person), "garments": [k_strip(g) for g in garments]}
         script = KSCRIPT.replace("__DATA__", repr(json.dumps(data))).replace("__DESC__", repr(desc))
@@ -1002,8 +1003,8 @@ class KReq(BaseModel):
 @app.post("/api/kaggle")
 def kaggle_start(t: KReq, x_password: str = Header("")):
     auth(x_password)
-    if not os.getenv("KAGGLE_USERNAME") or not os.getenv("KAGGLE_KEY"):
-        raise HTTPException(400, "KAGGLE_USERNAME / KAGGLE_KEY not set in Render")
+    if not (os.getenv("KAGGLE_USER") or os.getenv("KAGGLE_USERNAME")) or not (os.getenv("KAGGLE_API_TOKEN") or os.getenv("KAGGLE_KEY")):
+        raise HTTPException(400, "Set KAGGLE_USER and KAGGLE_API_TOKEN in Render")
     if not t.person or not t.garments or len(t.garments) > 60:
         raise HTTPException(400, "Send your photo and 1 to 60 clothing photos")
     jid = uuid.uuid4().hex[:8]
