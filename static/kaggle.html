@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kaggle Try-On</title>
+<style>
+body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee}
+input,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+button{background:#d97757;border:0;font-weight:600}
+label{display:block;margin-top:10px;font-weight:600}
+#grid img{width:48%;border-radius:8px;margin:1%}
+.cap{font-size:12px;color:#aaa}
+pre{white-space:pre-wrap;font-size:12px}
+a{color:#d97757}
+</style></head><body>
+<h3>Kaggle Try-On (batch)</h3>
+<input id="pw" type="password" placeholder="Password">
+<label>1. Your photo (front view, upper body works best)</label>
+<input id="pf" type="file" accept="image/*">
+<label>2. Clothing photos (tops/shirts/jackets, select many)</label>
+<input id="gf" type="file" accept="image/*" multiple>
+<div id="cnt"></div>
+<input id="desc" placeholder="Short description, e.g. shirt">
+<button onclick="go()">Run on Kaggle</button>
+<button onclick="stop()" style="background:#444">Stop watching</button>
+<div id="st"></div><div id="lnk"></div>
+<div id="grid"></div><pre id="log"></pre>
+<label>Get results of an earlier run (after a sleep or closed page)</label>
+<input id="ref" placeholder="username/tryon-abc12345">
+<button onclick="fetchOld()" style="background:#444">Fetch results</button>
+<p><a href="/tryon">Hugging Face try-on</a></p>
+<script>
+let id=null,timer=null,t0=0,shown=-1;
+const H=()=>({"Content-Type":"application/json","x-password":pw.value});
+function load(file,max){return new Promise(res=>{const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const k=Math.min(1,max/Math.max(im.width,im.height));const c=document.createElement("canvas");c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext("2d").drawImage(im,0,0,c.width,c.height);res(c.toDataURL("image/jpeg",0.85))};im.src=r.result};r.readAsDataURL(file)})}
+gf.onchange=()=>{cnt.textContent=gf.files.length+" clothing photo(s) selected"};
+async function go(){
+  if(!pf.files[0]||!gf.files.length){st.textContent="Choose your photo and at least one clothing photo";return}
+  grid.innerHTML="";log.textContent="";shown=-1;st.textContent="Preparing photos...";
+  const garments=[];for(const f of gf.files)garments.push(await load(f,768));
+  const body=JSON.stringify({person:await load(pf.files[0],1024),garments,desc:desc.value||"clothing"});
+  st.textContent="Uploading...";
+  const r=await fetch("/api/kaggle",{method:"POST",headers:H(),body});
+  if(!r.ok){st.textContent="Error "+r.status+": "+(await r.text()).slice(0,200);return}
+  watch((await r.json()).id)}
+async function fetchOld(){
+  const r=await fetch("/api/kaggle_fetch",{method:"POST",headers:H(),body:JSON.stringify({ref:ref.value})});
+  if(!r.ok){st.textContent="Error "+r.status+": "+(await r.text()).slice(0,200);return}
+  grid.innerHTML="";shown=-1;watch((await r.json()).id)}
+function watch(i){id=i;t0=Date.now();clearInterval(timer);timer=setInterval(poll,4000)}
+async function poll(){
+  const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
+  const m=Math.round((Date.now()-t0)/60000);
+  st.textContent="Status: "+j.status+" | "+(j.now||"")+" | watching "+m+" min";
+  if(j.data.url)lnk.innerHTML='<a href="'+j.data.url+'" target="_blank">Open the Kaggle notebook (log, cancel)</a>';
+  if(j.status==="running")return;
+  clearInterval(timer);
+  const nums=j.data.numbers||[];
+  if(nums.length&&shown!==nums.length){shown=nums.length;grid.innerHTML="";
+    for(let k=0;k<nums.length;k++){const b=await (await fetch("/api/kimg/"+id+"/"+k,{headers:H()})).blob();
+      const w=document.createElement("span");w.innerHTML='<img src="'+URL.createObjectURL(b)+'"><div class="cap">Clothing #'+nums[k]+'</div>';grid.appendChild(w)}}
+  let t=j.log.join("\n");
+  if((j.data.failed||[]).length)t+="\nFailed clothing numbers: "+j.data.failed.join(", ");
+  if(j.status!=="done"||(j.data.failed||[]).length)t+="\n\nKaggle log (end):\n"+(j.data.log_tail||"");
+  log.textContent=t.trim()}
+function stop(){clearInterval(timer);if(id)fetch("/api/stop/"+id,{method:"POST",headers:H()});st.textContent="Stopped watching. The Kaggle run keeps going; fetch it later."}
+</script></body></html>

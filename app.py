@@ -830,3 +830,220 @@ def deepwear(t: WearReq, x_password: str = Header("")):
 @app.get("/deepwear")
 def deepwear_page():
     return FileResponse("static/deepwear.html")
+
+import subprocess, re, glob, time, shutil
+from fastapi.responses import Response
+
+KDIR = "/tmp/kjobs"
+KFILES = {}
+
+KSCRIPT = r'''
+import os, sys, json, base64, subprocess, shutil
+
+def sh(cmd):
+    print("$", cmd, flush=True)
+    r = subprocess.run(cmd, shell=True, executable="/bin/bash")
+    print("-> exit", r.returncode, flush=True)
+    if r.returncode != 0:
+        raise SystemExit("FAILED: " + cmd)
+
+W = "/kaggle/working"
+T = "/kaggle/temp"
+R = T + "/IDM-VTON"
+PY = T + "/idm/bin/python"
+UV = "uv pip install -q --python " + PY + " "
+DATA = json.loads(__DATA__)
+os.makedirs(W + "/in", exist_ok=True)
+os.makedirs(W + "/out", exist_ok=True)
+os.makedirs(T, exist_ok=True)
+os.environ["HF_HOME"] = T + "/hf"
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+open(W + "/in/person.jpg", "wb").write(base64.b64decode(DATA["person"]))
+for i, g in enumerate(DATA["garments"]):
+    open("%s/in/g%03d.jpg" % (W, i), "wb").write(base64.b64decode(g))
+open(W + "/in/desc.txt", "w").write(__DESC__)
+
+sh("nvidia-smi || true")
+sh("pip -q install uv huggingface_hub")
+sh("uv venv " + T + "/idm --python 3.10")
+sh(UV + "--extra-index-url https://download.pytorch.org/whl/cu118 --index-strategy unsafe-best-match 'torch==2.0.1+cu118' 'torchvision==0.15.2+cu118'")
+sh(UV + "'numpy<2' 'huggingface_hub==0.25.2' accelerate==0.25.0 transformers==4.36.2 diffusers==0.25.0 einops==0.7.0 scipy==1.11.1 opencv-python-headless pillow tqdm matplotlib fvcore iopath cloudpickle omegaconf pycocotools av onnxruntime==1.16.2")
+sh(UV + "--find-links https://dl.fbaipublicfiles.com/detectron2/wheels/cu118/torch2.0/index.html detectron2")
+sh("git clone --depth 1 https://github.com/yisol/IDM-VTON.git " + R)
+sh("python -c \"from huggingface_hub import snapshot_download as s; s(repo_id='yisol/IDM-VTON', repo_type='space', allow_patterns='ckpt/*', local_dir='" + R + "')\"")
+
+RUNNER = """
+import sys, types, os, glob, time, traceback
+sys.modules['gradio'] = types.ModuleType('gradio')
+sys.path.insert(0, os.getcwd())
+src = open('gradio_demo/app.py').read()
+cut = src.index('garm_list = os.listdir')
+g = {'__file__': os.path.abspath('gradio_demo/app.py'), '__name__': 'idm_app'}
+exec(compile(src[:cut], 'gradio_demo/app.py', 'exec'), g)
+start = g['start_tryon']
+from PIL import Image
+W = '/kaggle/working'
+desc = open(W + '/in/desc.txt').read().strip() or 'clothing'
+person = Image.open(W + '/in/person.jpg').convert('RGB')
+files = sorted(glob.glob(W + '/in/g*.jpg'))
+print('garments:', len(files), flush=True)
+for i, p in enumerate(files):
+    t = time.time()
+    try:
+        out, _ = start({'background': person, 'layers': [], 'composite': None}, Image.open(p), desc, True, False, 30, 42)
+        out.convert('RGB').save('%s/out/%03d.jpg' % (W, i + 1), quality=92)
+        print('done', i + 1, 'in %.0fs' % (time.time() - t), flush=True)
+    except Exception:
+        print('FAILED garment', i + 1, flush=True)
+        traceback.print_exc()
+        open('%s/out/%03d.err.txt' % (W, i + 1), 'w').write(traceback.format_exc())
+"""
+open(W + "/runner.py", "w").write(RUNNER)
+try:
+    sh("cd " + R + " && " + PY + " " + W + "/runner.py")
+finally:
+    shutil.rmtree(W + "/in", ignore_errors=True)
+'''
+
+def k_run(args, timeout=900):
+    try:
+        r = subprocess.run(["kaggle"] + args, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout + "\n" + r.stderr).strip()
+    except Exception as e:
+        return 1, "kaggle CLI error: " + str(e)
+
+def k_strip(d):
+    return d.split(",", 1)[1] if "," in d else d
+
+def k_collect(jid, ref, base):
+    job = jobs[jid]
+    out = base + "/out"
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out, exist_ok=True)
+    rc, txt = k_run(["kernels", "output", ref, "-p", out])
+    allf = glob.glob(out + "/**/*", recursive=True)
+    imgs = sorted(p for p in allf if re.match(r"^\d{3}\.jpg$", os.path.basename(p)))
+    errs = sorted(p for p in allf if re.match(r"^\d{3}\.err\.txt$", os.path.basename(p)))
+    KFILES[jid] = imgs
+    job["data"]["count"] = len(imgs)
+    job["data"]["numbers"] = [int(os.path.basename(p)[:3]) for p in imgs]
+    job["data"]["failed"] = [int(os.path.basename(p)[:3]) for p in errs]
+    tail = ""
+    for lg in glob.glob(out + "/*.log"):
+        try:
+            raw = open(lg).read()
+            try:
+                raw = "".join(x.get("data", "") for x in json.loads(raw))
+            except Exception:
+                pass
+            tail = raw[-2500:]
+        except Exception:
+            pass
+    job["data"]["log_tail"] = tail
+    return rc, txt
+
+def run_kaggle(jid, person, garments, desc):
+    job = jobs[jid]
+    base = KDIR + "/" + jid
+    try:
+        user = os.getenv("KAGGLE_USERNAME", "")
+        os.makedirs(base + "/kernel", exist_ok=True)
+        data = {"person": k_strip(person), "garments": [k_strip(g) for g in garments]}
+        script = KSCRIPT.replace("__DATA__", repr(json.dumps(data))).replace("__DESC__", repr(desc))
+        open(base + "/kernel/script.py", "w").write(script)
+        ref = user + "/tryon-" + jid
+        meta = {"id": ref, "title": "tryon " + jid, "code_file": "script.py", "language": "python",
+                "kernel_type": "script", "is_private": "true", "enable_gpu": "true", "enable_internet": "true",
+                "dataset_sources": [], "competition_sources": [], "kernel_sources": [], "model_sources": []}
+        open(base + "/kernel/kernel-metadata.json", "w").write(json.dumps(meta))
+        job["now"] = "Pushing notebook to Kaggle..."
+        rc, txt = k_run(["kernels", "push", "-p", base + "/kernel"])
+        job["log"].append(txt[-400:])
+        if rc != 0 or "error" in txt.lower():
+            raise Exception("Kaggle push failed: " + txt[-400:])
+        job["data"]["ref"] = ref
+        job["data"]["url"] = "https://www.kaggle.com/code/" + ref
+        t0 = time.time()
+        bad = 0
+        while True:
+            if job.get("stop"):
+                job["status"] = "stopped"
+                return
+            time.sleep(20)
+            rc, txt = k_run(["kernels", "status", ref])
+            m = re.search(r'status\s+"([^"]+)"', txt)
+            st = m.group(1).split(".")[-1].lower() if m else "unknown"
+            job["now"] = "Kaggle: %s | %d min" % (st, int((time.time() - t0) / 60))
+            bad = bad + 1 if st == "unknown" else 0
+            if bad >= 5:
+                raise Exception("Could not read Kaggle status: " + txt[-300:])
+            if st in ("complete", "error") or st.startswith("cancel"):
+                break
+            if time.time() - t0 > 3 * 3600:
+                raise Exception("Gave up after 3 hours. Check " + job["data"]["url"])
+        job["now"] = "Downloading results..."
+        k_collect(jid, ref, base)
+        n = job["data"].get("count", 0)
+        if st != "complete" and n == 0:
+            job["status"] = "error"
+            job["log"].append("Kaggle run ended with status: " + st)
+        else:
+            job["status"] = "done"
+            job["now"] = "Done: %d images" % n
+    except Exception as e:
+        job["status"] = "error"
+        job["log"].append(str(e)[:500])
+
+class KReq(BaseModel):
+    person: str
+    garments: list
+    desc: str = "clothing"
+
+@app.post("/api/kaggle")
+def kaggle_start(t: KReq, x_password: str = Header("")):
+    auth(x_password)
+    if not os.getenv("KAGGLE_USERNAME") or not os.getenv("KAGGLE_KEY"):
+        raise HTTPException(400, "KAGGLE_USERNAME / KAGGLE_KEY not set in Render")
+    if not t.person or not t.garments or len(t.garments) > 60:
+        raise HTTPException(400, "Send your photo and 1 to 60 clothing photos")
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Queued"}
+    threading.Thread(target=run_kaggle, args=(jid, t.person, t.garments, (t.desc or "clothing")[:100]), daemon=True).start()
+    return {"id": jid}
+
+class KFetch(BaseModel):
+    ref: str
+
+@app.post("/api/kaggle_fetch")
+def kaggle_fetch(t: KFetch, x_password: str = Header("")):
+    auth(x_password)
+    ref = t.ref.strip()
+    if not re.match(r"^[A-Za-z0-9_][\w.-]*/[\w.-]+$", ref):
+        raise HTTPException(400, "Use the form username/notebook-name")
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {"ref": ref}, "screenshot": "", "now": "Downloading results..."}
+    def work():
+        try:
+            k_collect(jid, ref, KDIR + "/" + jid)
+            n = jobs[jid]["data"].get("count", 0)
+            jobs[jid]["status"] = "done" if n else "error"
+            jobs[jid]["now"] = "Done: %d images" % n
+            if not n:
+                jobs[jid]["log"].append("No result images found (is the run finished?)")
+        except Exception as e:
+            jobs[jid]["status"] = "error"
+            jobs[jid]["log"].append(str(e)[:300])
+    threading.Thread(target=work, daemon=True).start()
+    return {"id": jid}
+
+@app.get("/api/kimg/{jid}/{n}")
+def kimg(jid: str, n: int, x_password: str = Header("")):
+    auth(x_password)
+    fl = KFILES.get(jid, [])
+    if n < 0 or n >= len(fl):
+        raise HTTPException(404)
+    return Response(open(fl[n], "rb").read(), media_type="image/jpeg")
+
+@app.get("/kaggle")
+def kaggle_page():
+    return FileResponse("static/kaggle.html")
