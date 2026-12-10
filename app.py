@@ -869,13 +869,13 @@ sh("pip -q install uv huggingface_hub")
 sh("uv venv " + T + "/idm --python 3.10")
 sh(UV + "--extra-index-url https://download.pytorch.org/whl/cu118 --index-strategy unsafe-best-match 'torch==2.0.1+cu118' 'torchvision==0.15.2+cu118'")
 sh(UV + "'numpy<2' 'huggingface_hub==0.25.2' accelerate==0.25.0 transformers==4.36.2 diffusers==0.25.0 einops==0.7.0 scipy==1.11.1 opencv-python-headless pillow tqdm matplotlib fvcore iopath cloudpickle omegaconf pycocotools av onnxruntime==1.16.2")
-sh(UV + "--find-links https://dl.fbaipublicfiles.com/detectron2/wheels/cu118/torch2.0/index.html detectron2")
 sh("git clone --depth 1 https://github.com/yisol/IDM-VTON.git " + R)
-sh("python -c \"from huggingface_hub import snapshot_download as s; s(repo_id='yisol/IDM-VTON', repo_type='space', allow_patterns='ckpt/*', local_dir='" + R + "')\"")
+sh("python -c \"from huggingface_hub import snapshot_download as s; s(repo_id='yisol/IDM-VTON', repo_type='space', allow_patterns=['ckpt/*','detectron2/*','densepose/*','apply_net.py'], local_dir='" + R + "')\"")
 
 RUNNER = """
 import sys, types, os, glob, time, traceback
 sys.modules['gradio'] = types.ModuleType('gradio')
+sys.path.insert(0, os.path.join(os.getcwd(), 'gradio_demo'))
 sys.path.insert(0, os.getcwd())
 src = open('gradio_demo/app.py').read()
 cut = src.index('garm_list = os.listdir')
@@ -954,7 +954,7 @@ def run_kaggle(jid, person, garments, desc):
         open(base + "/kernel/script.py", "w").write(script)
         ref = user + "/tryon-" + jid
         meta = {"id": ref, "title": "tryon " + jid, "code_file": "script.py", "language": "python",
-                "kernel_type": "script", "is_private": "true", "enable_gpu": "true", "machine_shape": "NvidiaTeslaP100", "machine_shape": "NvidiaTeslaP100", "enable_internet": "true",
+                "kernel_type": "script", "is_private": "true", "enable_gpu": "true", "machine_shape": "NvidiaTeslaP100", "enable_internet": "true",
                 "dataset_sources": [], "competition_sources": [], "kernel_sources": [], "model_sources": []}
         open(base + "/kernel/kernel-metadata.json", "w").write(json.dumps(meta))
         job["now"] = "Pushing notebook to Kaggle..."
