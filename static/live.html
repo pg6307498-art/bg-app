@@ -1,0 +1,59 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live GPU Try-On</title>
+<style>
+body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee}
+input,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+button{background:#d97757;border:0;font-weight:600}
+label{display:block;margin-top:10px;font-weight:600}
+#grid img{width:48%;border-radius:8px;margin:1%}
+.cap{font-size:12px;color:#aaa}
+pre{white-space:pre-wrap;font-size:12px}
+#w{padding:8px;border-radius:8px;background:#222;margin:6px 0}
+a{color:#d97757}
+</style></head><body>
+<h3>Live GPU Try-On</h3>
+<input id="pw" type="password" placeholder="Password" onchange="check()">
+<div id="w">GPU worker: enter password to check</div>
+<label>1. Your photo (front view, upper body)</label>
+<input id="pf" type="file" accept="image/*">
+<label>2. Clothing photos (tops, select many)</label>
+<input id="gf" type="file" accept="image/*" multiple>
+<div id="cnt"></div>
+<input id="desc" placeholder="Short description, e.g. shirt">
+<button onclick="go()">Start try-on</button>
+<button onclick="stop()" style="background:#444">Stop</button>
+<div id="st"></div><div id="grid"></div><pre id="log"></pre>
+<p><a href="/kaggle">Kaggle batch</a> | <a href="/tryon">Hugging Face try-on</a></p>
+<script>
+let id=null,timer=null,t0=0,shown=0;
+const H=()=>({"Content-Type":"application/json","x-password":pw.value});
+function load(file,max){return new Promise(res=>{const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const k=Math.min(1,max/Math.max(im.width,im.height));const c=document.createElement("canvas");c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext("2d").drawImage(im,0,0,c.width,c.height);res(c.toDataURL("image/jpeg",0.85))};im.src=r.result};r.readAsDataURL(file)})}
+gf.onchange=()=>{cnt.textContent=gf.files.length+" clothing photo(s) selected"};
+async function check(){
+  try{const r=await fetch("/api/live_status",{headers:H()});if(!r.ok){w.textContent="GPU worker: wrong password?";return}
+  const j=await r.json();w.textContent=j.online?"GPU worker: ONLINE (seen "+j.age+"s ago)":"GPU worker: OFFLINE. Start the Kaggle notebook and wait a few minutes."}catch(e){w.textContent="GPU worker: could not check"}}
+setInterval(()=>{if(pw.value)check()},20000);
+async function go(){
+  if(!pf.files[0]||!gf.files.length){st.textContent="Choose your photo and at least one clothing photo";return}
+  grid.innerHTML="";log.textContent="";shown=0;st.textContent="Preparing photos...";
+  const garments=[];for(const f of gf.files)garments.push(await load(f,768));
+  const body=JSON.stringify({person:await load(pf.files[0],1024),garments,desc:desc.value||"clothing"});
+  st.textContent="Uploading...";
+  const r=await fetch("/api/live_run",{method:"POST",headers:H(),body});
+  if(!r.ok){st.textContent="Error "+r.status+": "+(await r.text()).slice(0,200);return}
+  id=(await r.json()).id;t0=Date.now();clearInterval(timer);timer=setInterval(poll,3000)}
+async function poll(){
+  const j=await (await fetch("/api/job/"+id,{headers:H()})).json();
+  const m=Math.round((Date.now()-t0)/60000);
+  st.textContent="Status: "+j.status+" | "+(j.now||"")+" | "+m+" min";
+  const nums=j.data.numbers||[];
+  while(shown<nums.length){const k=shown;shown++;
+    const b=await (await fetch("/api/kimg/"+id+"/"+k,{headers:H()})).blob();
+    const w2=document.createElement("span");w2.innerHTML='<img src="'+URL.createObjectURL(b)+'"><div class="cap">Clothing #'+nums[k]+'</div>';grid.appendChild(w2)}
+  let t=j.log.join("\n");
+  if((j.data.failed||[]).length)t+="\nFailed clothing numbers: "+j.data.failed.join(", ");
+  log.textContent=t.trim();
+  if(j.status!=="running"&&shown>=nums.length)clearInterval(timer)}
+function stop(){if(id)fetch("/api/stop/"+id,{method:"POST",headers:H()});st.textContent="Stopping after the current photo..."}
+</script></body></html>

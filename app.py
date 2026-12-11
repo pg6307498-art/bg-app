@@ -1057,3 +1057,111 @@ def kimg(jid: str, n: int, x_password: str = Header("")):
 @app.get("/kaggle")
 def kaggle_page():
     return FileResponse("static/kaggle.html")
+
+import re, time, base64, uuid, threading, json, os
+import urllib.request, urllib.error
+
+LIVE = {"url": "", "seen": 0.0}
+
+class LiveReg(BaseModel):
+    url: str
+    secret: str
+
+@app.post("/api/live_register")
+def live_register(t: LiveReg):
+    sec = os.getenv("LIVE_SECRET", "")
+    if not sec or t.secret != sec:
+        raise HTTPException(401, "bad secret")
+    if not re.match(r"^https://[a-z0-9-]+\.trycloudflare\.com/?$", t.url):
+        raise HTTPException(400, "bad url")
+    LIVE["url"] = t.url.rstrip("/")
+    LIVE["seen"] = time.time()
+    return {"ok": True}
+
+def live_online():
+    return bool(LIVE["url"]) and time.time() - LIVE["seen"] < 180
+
+@app.get("/api/live_status")
+def live_status(x_password: str = Header("")):
+    auth(x_password)
+    return {"online": live_online(), "age": int(time.time() - LIVE["seen"]) if LIVE["seen"] else None}
+
+def live_call(method, path, body=None, timeout=60):
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(
+                LIVE["url"] + path,
+                data=json.dumps(body).encode() if body is not None else None, method=method,
+                headers={"Content-Type": "application/json", "x-secret": os.getenv("LIVE_SECRET", ""),
+                         "User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except Exception as e:
+            last = e
+            time.sleep(3)
+    raise Exception("GPU worker not reachable: " + str(last)[:150])
+
+def run_live(jid, person, garments, desc):
+    job = jobs[jid]
+    files = []
+    KFILES[jid] = files
+    job["data"].update({"numbers": [], "failed": [], "total": len(garments)})
+    base = KDIR + "/" + jid
+    os.makedirs(base, exist_ok=True)
+    try:
+        job["now"] = "Sending your photo to the GPU..."
+        live_call("POST", "/person", {"person": k_strip(person)}, 120)
+        for i, g in enumerate(garments):
+            if job.get("stop"):
+                job["status"] = "stopped"
+                return
+            job["now"] = "Try-on %d of %d..." % (i + 1, len(garments))
+            r = live_call("POST", "/jobs", {"garment": k_strip(g), "desc": desc}, 120)
+            t0 = time.time()
+            while True:
+                if job.get("stop"):
+                    job["status"] = "stopped"
+                    return
+                time.sleep(3)
+                j = live_call("GET", "/jobs/" + r["id"], None, 60)
+                if j["status"] == "done":
+                    p = "%s/%03d.jpg" % (base, i + 1)
+                    open(p, "wb").write(base64.b64decode(j["image"]))
+                    files.append(p)
+                    job["data"]["numbers"].append(i + 1)
+                    break
+                if j["status"] == "error":
+                    job["data"]["failed"].append(i + 1)
+                    job["log"].append("#%d: %s" % (i + 1, (j.get("error") or "")[-300:]))
+                    break
+                if time.time() - t0 > 900:
+                    job["data"]["failed"].append(i + 1)
+                    job["log"].append("#%d: timed out" % (i + 1))
+                    break
+        job["status"] = "done"
+        job["now"] = "Done: %d of %d images" % (len(files), len(garments))
+    except Exception as e:
+        job["status"] = "error"
+        job["log"].append(str(e)[:400])
+
+class LiveReq(BaseModel):
+    person: str
+    garments: list
+    desc: str = "clothing"
+
+@app.post("/api/live_run")
+def live_run(t: LiveReq, x_password: str = Header("")):
+    auth(x_password)
+    if not live_online():
+        raise HTTPException(400, "GPU worker is offline. Start the Kaggle notebook first.")
+    if not t.person or not t.garments or len(t.garments) > 100:
+        raise HTTPException(400, "Send your photo and 1 to 100 clothing photos")
+    jid = uuid.uuid4().hex[:8]
+    jobs[jid] = {"status": "running", "log": [], "data": {}, "screenshot": "", "now": "Queued"}
+    threading.Thread(target=run_live, args=(jid, t.person, t.garments, (t.desc or "clothing")[:100]), daemon=True).start()
+    return {"id": jid}
+
+@app.get("/live")
+def live_page():
+    return FileResponse("static/live.html")
