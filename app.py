@@ -18,7 +18,7 @@ def run_job(jid, steps):
             job["now"] = "Starting browser..."
             b = p.chromium.launch(args=["--no-sandbox"])
             job["now"] = "Browser ready"
-            ctx = b.new_context(viewport={"width": 1100, "height": 750})
+            ctx = b.new_context(viewport={"width": 1100, "height": 750}, **sess_kw(next((x.get("name", "") for x in steps if x.get("do") == "session"), "")))
             page = ctx.new_page()
             page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image","media","font") else r.continue_())
             for i, s in enumerate(steps):
@@ -44,6 +44,8 @@ def run_job(jid, steps):
                     elif do == "waitfor":
                         page.wait_for_selector(s["selector"], timeout=int(s.get("ms", 90000)))
                     elif do == "images": page.unroute("**/*")
+                    elif do == "session":
+                        pass
                     elif do == "wait": page.wait_for_timeout(int(s.get("ms", 1000)))
                     elif do == "scroll": page.mouse.wheel(0, s.get("amount", 700))
                     elif do == "back": page.go_back()
@@ -306,7 +308,7 @@ def deep_route(route):
     return route.continue_()
 
 def deep_setup(browser):
-    ctx = browser.new_context(viewport={"width": 1000, "height": 800})
+    ctx = browser.new_context(viewport={"width": 1000, "height": 800}, **sess_kw("deepai"))
     page = ctx.new_page()
     page.route("**/*", deep_route)
     page.goto("https://deepai.org/machine-learning-model/text2img", wait_until="domcontentloaded", timeout=60000)
@@ -364,7 +366,7 @@ def deep_worker():
                 job["data"]["prompt"] = job["prompt"]
                 job["kind"] = "chat"
             if job.get("kind") == "chat":
-                tctx = browser.new_context(viewport={"width": 1000, "height": 800})
+                tctx = browser.new_context(viewport={"width": 1000, "height": 800}, **sess_kw("deepai"))
                 try:
                     deep_chat(tctx, job)
                     job["status"] = "done"; job["now"] = "Done"
@@ -378,7 +380,7 @@ def deep_worker():
                         except Exception: pass
                 continue
             if job.get("kind") == "tryon":
-                tctx = browser.new_context(viewport={"width": 1000, "height": 800})
+                tctx = browser.new_context(viewport={"width": 1000, "height": 800}, **sess_kw("deepai"))
                 try:
                     img, mime = deep_tryon(tctx, job)
                     job["data"]["image"] = img
@@ -1165,3 +1167,142 @@ def live_run(t: LiveReq, x_password: str = Header("")):
 @app.get("/live")
 def live_page():
     return FileResponse("static/live.html")
+
+import queue, gzip, re, os, json, base64, time, threading, glob
+
+SESS_DIR = "/tmp/sessions"
+os.makedirs(SESS_DIR, exist_ok=True)
+RBQ = queue.Queue()
+RB_STARTED = []
+
+def sess_name(name):
+    return re.sub(r"[^A-Za-z0-9_-]", "", name or "")[:30]
+
+def sess_kw(name):
+    n = sess_name(name)
+    if not n:
+        return {}
+    p = "%s/%s.json" % (SESS_DIR, n)
+    if not os.path.exists(p):
+        v = os.getenv("SESSION_" + n.upper(), "")
+        if v:
+            try:
+                open(p, "wb").write(gzip.decompress(base64.b64decode(v)))
+            except Exception:
+                pass
+    return {"storage_state": p} if os.path.exists(p) else {}
+
+def rb_snap(page):
+    try:
+        png = page.screenshot(timeout=15000)
+    except Exception:
+        png = b""
+    try:
+        title = page.title()
+    except Exception:
+        title = ""
+    return {"img": base64.b64encode(png).decode(), "url": page.url, "title": title}
+
+def rb_worker():
+    pw = sync_playwright().start()
+    browser = ctx = page = None
+    while True:
+        try:
+            cmd, out = RBQ.get(timeout=900)
+        except queue.Empty:
+            if browser:
+                try: browser.close()
+                except Exception: pass
+                browser = ctx = page = None
+            continue
+        try:
+            op = cmd["op"]
+            if browser is None:
+                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            if op == "close":
+                if ctx:
+                    try: ctx.close()
+                    except Exception: pass
+                ctx = page = None
+                out.put({"closed": True, "img": "", "url": "", "title": ""})
+                continue
+            if op == "open" or page is None or page.is_closed():
+                if ctx:
+                    try: ctx.close()
+                    except Exception: pass
+                ctx = browser.new_context(viewport={"width": 1000, "height": 750}, **sess_kw(cmd.get("load", "")))
+                page = ctx.new_page()
+            if op == "goto" or (op == "open" and cmd.get("url")):
+                u = cmd.get("url", "").strip()
+                if not u.startswith("http"):
+                    u = "https://" + u
+                page.goto(u, wait_until="domcontentloaded", timeout=45000)
+            elif op == "click":
+                page.mouse.click(cmd["x"], cmd["y"])
+            elif op == "type":
+                page.keyboard.type(cmd["text"], delay=30)
+            elif op == "key":
+                page.keyboard.press(cmd["key"])
+            elif op == "scroll":
+                page.mouse.wheel(0, cmd["dy"])
+            extra = {}
+            if op == "save":
+                n = sess_name(cmd.get("name", ""))
+                if not n:
+                    raise Exception("Give the session a name (letters and numbers)")
+                p = "%s/%s.json" % (SESS_DIR, n)
+                ctx.storage_state(path=p)
+                gz = base64.b64encode(gzip.compress(open(p, "rb").read())).decode()
+                extra = {"saved": n, "env_name": "SESSION_" + n.upper(), "env_value": gz, "size": len(gz)}
+            elif op != "shot":
+                page.wait_for_timeout(700)
+            res = rb_snap(page)
+            res.update(extra)
+            out.put(res)
+        except Exception as e:
+            err = {"error": str(e)[:300], "img": "", "url": "", "title": ""}
+            try:
+                err.update(rb_snap(page))
+                err["error"] = str(e)[:300]
+            except Exception:
+                pass
+            out.put(err)
+
+class RBCmd(BaseModel):
+    op: str
+    url: str = ""
+    x: float = 0
+    y: float = 0
+    text: str = ""
+    key: str = ""
+    dy: int = 0
+    name: str = ""
+    load: str = ""
+
+@app.post("/api/rb")
+def rb_cmd(c: RBCmd, x_password: str = Header("")):
+    auth(x_password)
+    if c.op not in ("open", "goto", "click", "type", "key", "scroll", "shot", "save", "close"):
+        raise HTTPException(400, "bad op")
+    if not RB_STARTED:
+        RB_STARTED.append(1)
+        threading.Thread(target=rb_worker, daemon=True).start()
+    out = queue.Queue()
+    RBQ.put((c.model_dump() if hasattr(c, "model_dump") else c.dict(), out))
+    try:
+        return out.get(timeout=120)
+    except queue.Empty:
+        raise HTTPException(504, "Browser is busy, try again")
+
+@app.get("/api/sessions")
+def sessions_list(x_password: str = Header("")):
+    auth(x_password)
+    names = set(os.path.basename(p)[:-5] for p in glob.glob(SESS_DIR + "/*.json"))
+    for k in os.environ:
+        if k.startswith("SESSION_"):
+            names.add(k[8:].lower())
+    return {"sessions": sorted(names)}
+
+@app.get("/login")
+def login_page():
+    return FileResponse("static/login.html")

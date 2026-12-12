@@ -1,0 +1,47 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in by hand</title>
+<style>
+body{font-family:system-ui;margin:0;padding:12px;background:#111;color:#eee}
+input,button,textarea{box-sizing:border-box;padding:11px;margin:4px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}
+input,textarea{width:100%}
+button{background:#d97757;border:0;font-weight:600}
+.row{display:flex;gap:6px}.row button{flex:1}
+.sec{background:#444}
+#shot{width:100%;border-radius:8px;border:2px solid #444;display:block;touch-action:manipulation}
+#info{font-size:12px;color:#aaa;word-break:break-all}
+textarea{height:90px;font-size:12px}
+a{color:#d97757}
+</style></head><body>
+<h3>Sign in by hand</h3>
+<input id="pw" type="password" placeholder="App password">
+<div class="row"><input id="url" placeholder="Website, e.g. deepai.org"><button style="flex:0 0 70px" onclick="act({op:'open',url:url.value})">Go</button></div>
+<div id="info">No page yet. Enter a site and tap Go.</div>
+<img id="shot" onclick="tap(event)">
+<div class="row"><button class="sec" onclick="act({op:'scroll',dy:-500})">Up</button><button class="sec" onclick="act({op:'scroll',dy:500})">Down</button><button class="sec" onclick="act({op:'shot'})">Refresh</button></div>
+<div class="row"><input id="txt" placeholder="Text to type into the selected box"><button style="flex:0 0 70px" onclick="typeIt()">Type</button></div>
+<div class="row"><button class="sec" onclick="act({op:'key',key:'Backspace'})">Backspace</button><button class="sec" onclick="act({op:'key',key:'Tab'})">Tab</button><button class="sec" onclick="act({op:'key',key:'Enter'})">Enter</button></div>
+<h4>When you are signed in</h4>
+<div class="row"><input id="sname" placeholder="Session name, e.g. deepai"><button style="flex:0 0 90px" onclick="save()">Save</button></div>
+<div id="saved"></div>
+<div id="list"></div>
+<p><a href="/">Script runner</a></p>
+<script>
+const H=()=>({"Content-Type":"application/json","x-password":pw.value});
+let busy=false;
+async function act(body){
+  if(busy)return;busy=true;info.textContent="Working...";
+  try{const r=await fetch("/api/rb",{method:"POST",headers:H(),body:JSON.stringify(body)});
+    if(!r.ok){info.textContent="Error "+r.status+": "+(await r.text()).slice(0,150);busy=false;return null}
+    const j=await r.json();
+    if(j.img)shot.src="data:image/png;base64,"+j.img;
+    info.textContent=(j.error?"Problem: "+j.error+" | ":"")+(j.title||"")+" | "+(j.url||"");
+    busy=false;return j}catch(e){info.textContent="Failed: "+e;busy=false;return null}}
+function tap(e){const r=shot.getBoundingClientRect();
+  act({op:"click",x:(e.clientX-r.left)/r.width*1000,y:(e.clientY-r.top)/r.height*750})}
+async function typeIt(){const t=txt.value;if(!t)return;const j=await act({op:"type",text:t});txt.value=""}
+async function save(){
+  const j=await act({op:"save",name:sname.value});
+  if(j&&j.saved){saved.innerHTML="<b>Saved as '"+j.saved+"'.</b> It works now, until the server restarts. To keep it for good, add this in Render, Environment:<br>Name: <code>"+j.env_name+"</code> (size "+j.size+" characters)<br><textarea id='ev' readonly>"+j.env_value+"</textarea><button onclick=\"navigator.clipboard.writeText(document.getElementById('ev').value)\">Copy value</button>";list_()}}
+async function list_(){try{const r=await fetch("/api/sessions",{headers:H()});if(r.ok){const j=await r.json();list.textContent="Saved sessions: "+(j.sessions.join(", ")||"none")}}catch(e){}}
+</script></body></html>
