@@ -1345,3 +1345,7 @@ def create_key(x_password: str = Header("")):
 @app.get("/developer")
 def developer_page():
     return FileResponse("static/developer.html")
+
+# API keys + console
+from gateway import router as gateway_router
+app.include_router(gateway_router)
