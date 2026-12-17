@@ -1311,10 +1311,8 @@ def login_page():
 import urllib.request, urllib.parse, urllib.error
 
 @app.post("/api/v1/image")
-def make_image(t: DeepReq, x_password: str = Header("")):
-    if not PASSWORD:
-        raise HTTPException(503, "Set APP_PASSWORD first")
-    auth(x_password)
+def make_image(t: DeepReq, x_api_key: str = Header("")):
+    check_key(x_api_key)
     req = urllib.request.Request(
         "https://api.deepai.org/api/text2img",
         data=urllib.parse.urlencode({"text": t.prompt}).encode(),
@@ -1324,3 +1322,26 @@ def make_image(t: DeepReq, x_password: str = Header("")):
             return {"url": json.load(r)["output_url"]}
     except urllib.error.HTTPError as e:
         raise HTTPException(502, e.read().decode()[:300])
+
+
+import hmac, hashlib, secrets
+
+def sign(kid):
+    return hmac.new(PASSWORD.encode(), kid.encode(), hashlib.sha256).hexdigest()[:32]
+
+def check_key(key):
+    kid, _, sig = key.partition(".")
+    if not PASSWORD or not hmac.compare_digest(sig.encode(), sign(kid).encode()):
+        raise HTTPException(401, "Invalid API key")
+
+@app.post("/api/v1/keys")
+def create_key(x_password: str = Header("")):
+    if not PASSWORD:
+        raise HTTPException(503, "Set APP_PASSWORD first")
+    auth(x_password)
+    kid = secrets.token_hex(8)
+    return {"api_key": kid + "." + sign(kid)}
+
+@app.get("/developer")
+def developer_page():
+    return FileResponse("static/developer.html")
