@@ -1353,7 +1353,7 @@ app.include_router(gateway_router)
 # API KEYS
 import hmac, hashlib, secrets, time, json, os, urllib.request, urllib.error
 from fastapi.middleware.cors import CORSMiddleware
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["POST"], allow_headers=["Authorization", "Content-Type"])
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 KEY_USE = {}
 
 def key_sig(kid):
