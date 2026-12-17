@@ -1349,3 +1349,65 @@ def developer_page():
 # API keys + console
 from gateway import router as gateway_router
 app.include_router(gateway_router)
+
+# API KEYS
+import hmac, hashlib, secrets, time, json, os, urllib.request, urllib.error
+from fastapi.middleware.cors import CORSMiddleware
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["POST"], allow_headers=["Authorization", "Content-Type"])
+KEY_USE = {}
+
+def key_sig(kid):
+    secret = os.getenv("KEY_SECRET", "")
+    if len(secret) < 16:
+        raise HTTPException(500, "Set KEY_SECRET (16+ characters) in Render")
+    return hmac.new(secret.encode(), kid.encode(), hashlib.sha256).hexdigest()[:32]
+
+class NewKey(BaseModel):
+    name: str = "key"
+
+@app.post("/api/keys")
+def new_key(t: NewKey, x_password: str = Header("")):
+    if not PASSWORD or not hmac.compare_digest(x_password.encode(), PASSWORD.encode()):
+        raise HTTPException(401, "Wrong password (APP_PASSWORD must be set)")
+    name = "".join(c for c in t.name if c.isalnum())[:20] or "key"
+    kid = name + "_" + secrets.token_hex(4)
+    return {"key": "sk-" + kid + "-" + key_sig(kid)}
+
+def check_key(authorization):
+    p = authorization.removeprefix("Bearer ").split("-")
+    if len(p) != 3 or p[0] != "sk" or not hmac.compare_digest(p[2].encode(), key_sig(p[1]).encode()):
+        raise HTTPException(401, "Invalid API key")
+    if p[1] in os.getenv("REVOKED_KEYS", "").split(","):
+        raise HTTPException(401, "Key revoked")
+    slot = (p[1], time.strftime("%Y-%m-%d", time.gmtime()))
+    KEY_USE[slot] = KEY_USE.get(slot, 0) + 1
+    if KEY_USE[slot] > int(os.getenv("KEY_DAILY_LIMIT", "50")):
+        raise HTTPException(429, "Daily limit reached for this key")
+
+class V1Image(BaseModel):
+    prompt: str
+
+@app.post("/v1/images")
+def v1_images(t: V1Image, authorization: str = Header("")):
+    check_key(authorization)
+    acc, tok = os.getenv("CF_ACCOUNT_ID", ""), os.getenv("CF_API_TOKEN", "")
+    if not acc or not tok:
+        raise HTTPException(500, "Set CF_ACCOUNT_ID and CF_API_TOKEN in Render")
+    if not t.prompt.strip():
+        raise HTTPException(400, "Prompt is empty")
+    req = urllib.request.Request(
+        "https://api.cloudflare.com/client/v4/accounts/" + acc + "/ai/run/@cf/black-forest-labs/flux-1-schnell",
+        data=json.dumps({"prompt": t.prompt.strip()[:2000]}).encode(),
+        headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            img = json.loads(r.read())["result"]["image"]
+    except urllib.error.HTTPError as e:
+        raise HTTPException(429 if e.code == 429 else 502, "Image service error: " + e.read().decode()[:200])
+    except Exception as e:
+        raise HTTPException(502, "Image service error: " + str(e)[:200])
+    return {"mime": "image/jpeg", "image": img, "data_url": "data:image/jpeg;base64," + img}
+
+@app.get("/console")
+def console_page():
+    return FileResponse("static/console.html")

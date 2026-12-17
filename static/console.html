@@ -1,47 +1,29 @@
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>API Console</title>
-<style>:root{color-scheme:light dark}body{font:16px system-ui;max-width:640px;margin:auto;padding:16px}input,button{font:inherit;padding:8px;margin:4px 0;max-width:100%}li{margin:10px 0}code{word-break:break-all}</style>
+<style>body{font:16px sans-serif;max-width:600px;margin:auto;padding:16px}input,button{box-sizing:border-box;width:100%;padding:10px;margin:5px 0}pre{background:#8882;padding:10px;white-space:pre-wrap;word-break:break-all}img{max-width:100%}</style>
 <h2>API Console</h2>
-<input id="pw" type="password" placeholder="Admin password"> <button id="load">Open</button>
-<h3>New key</h3>
-<input id="name" placeholder="Website name"> <input id="daily" type="number" value="50" min="1" aria-label="Daily limit"> <button id="make">Create</button>
-<p id="out"></p><ul id="list"></ul>
-<h3>Test a key</h3>
-<input id="tk" placeholder="API key"> <input id="tp" placeholder="Prompt"> <button id="go">Generate</button>
-<p id="st"></p><img id="img" style="max-width:100%">
-<h3>Use from your website’s server</h3>
-<pre style="overflow:auto" id="ex"></pre>
+<input id="pw" type="password" placeholder="Admin password (APP_PASSWORD)">
+<input id="name" placeholder="Key name, e.g. mysite">
+<button onclick="make()">Create API key</button><pre id="key">A new key is shown once. Copy it.</pre>
+<h3>Test</h3>
+<input id="k" placeholder="API key"><input id="p" placeholder="Prompt">
+<button onclick="gen()">Generate</button><p id="st"></p><img id="img">
+<h3>Use in your website (server side)</h3><pre id="ex"></pre>
 <script>
 const $=id=>document.getElementById(id);
-async function api(path,method="GET",body){
-  const r=await fetch(path,{method,headers:{"X-Password":$("pw").value,"Content-Type":"application/json"},body:body&&JSON.stringify(body)});
-  const d=await r.json(); if(!r.ok){$("out").textContent=JSON.stringify(d.detail);throw d} return d;
+$("ex").textContent=`curl ${location.origin}/v1/images -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" -d '{"prompt":"a red car"}'`;
+async function post(url,headers,body){
+ const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify(body)});
+ const d=await r.json().catch(()=>({}));
+ if(!r.ok) throw Error(d.detail||r.status);
+ return d;
 }
-async function load(){
-  const keys=await api("/admin/keys"); $("out").textContent="";
-  $("list").replaceChildren(...keys.map(k=>{
-    const li=document.createElement("li");
-    li.textContent=`${k.name} (${k.prefix}…) ${k.used}/${k.daily} today${k.active?" ":" revoked"}`;
-    if(k.active){const b=document.createElement("button");b.textContent="Revoke";b.onclick=async()=>{await api("/admin/keys/"+k.id,"DELETE");load()};li.append(b)}
-    return li;
-  }));
+async function make(){
+ try{const d=await post("/api/keys",{"x-password":$("pw").value},{name:$("name").value});$("key").textContent=d.key;$("k").value=d.key}
+ catch(e){$("key").textContent=e.message}
 }
-$("load").onclick=load;
-$("make").onclick=async()=>{
-  const d=await api("/admin/keys","POST",{name:$("name").value,daily:+$("daily").value});
-  await load();
-  const c=document.createElement("code");c.textContent=d.key;$("out").replaceChildren("Copy now, shown only once: ",c);
-};
-$("ex").textContent=`curl -X POST ${location.origin}/v1/images \\
-  -H "Authorization: Bearer YOUR_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"prompt":"a red fox in snow"}'`;
-$("go").onclick=async()=>{
-  $("go").disabled=true;$("img").removeAttribute("src");$("st").textContent="Working…";
-  try{
-    const r=await fetch("/v1/images",{method:"POST",headers:{Authorization:"Bearer "+$("tk").value,"Content-Type":"application/json"},body:JSON.stringify({prompt:$("tp").value})});
-    const d=await r.json();
-    if(r.ok){$("img").src=d.image_url;$("st").textContent=""}else $("st").textContent=JSON.stringify(d.detail);
-  }catch(e){$("st").textContent=String(e)}
-  $("go").disabled=false;
-};
+async function gen(){
+ $("st").textContent="Generating...";
+ try{const d=await post("/v1/images",{Authorization:"Bearer "+$("k").value},{prompt:$("p").value});$("img").src=d.data_url;$("st").textContent="Done"}
+ catch(e){$("st").textContent=e.message}
+}
 </script>
