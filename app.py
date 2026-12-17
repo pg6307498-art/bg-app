@@ -1411,3 +1411,220 @@ def v1_images(t: V1Image, authorization: str = Header("")):
 @app.get("/console")
 def console_page():
     return FileResponse("static/console.html")
+
+
+# ===== MULTI API KEY GATEWAY =====
+import hashlib
+import secrets
+import threading
+from datetime import date
+
+KEY_FILE = "api_keys.json"
+KEY_LOCK = threading.Lock()
+API_JOB_OWNERS = {}
+API_DAILY_LIMIT = int(os.getenv("API_DAILY_LIMIT", "20"))
+
+def load_api_keys():
+    try:
+        with open(KEY_FILE) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+def save_api_keys(data):
+    tmp = KEY_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, KEY_FILE)
+
+def key_hash(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+def admin_check(password):
+    if not PASSWORD:
+        raise HTTPException(503, "Set APP_PASSWORD before using the console")
+    auth(password)
+
+def verify_api_key(authorization):
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Use Authorization: Bearer YOUR_API_KEY")
+
+    token = authorization[7:].strip()
+    hashed = key_hash(token)
+
+    with KEY_LOCK:
+        keys = load_api_keys()
+        record = keys.get(hashed)
+
+        if not record or record.get("revoked"):
+            raise HTTPException(401, "Invalid or revoked API key")
+
+        today = str(date.today())
+        if record.get("date") != today:
+            record["date"] = today
+            record["used"] = 0
+
+        if record.get("used", 0) >= API_DAILY_LIMIT:
+            raise HTTPException(429, "Daily API limit reached")
+
+        record["used"] = record.get("used", 0) + 1
+        save_api_keys(keys)
+
+    return hashed
+
+class CreateAPIKey(BaseModel):
+    name: str
+
+class GenerateRequest(BaseModel):
+    prompt: str
+
+@app.post("/admin/api-keys")
+def create_api_key(
+    body: CreateAPIKey,
+    x_password: str = Header("")
+):
+    admin_check(x_password)
+
+    token = "bg_" + secrets.token_urlsafe(32)
+    hashed = key_hash(token)
+
+    with KEY_LOCK:
+        keys = load_api_keys()
+        keys[hashed] = {
+            "name": body.name[:60],
+            "created": str(date.today()),
+            "date": str(date.today()),
+            "used": 0,
+            "revoked": False
+        }
+        save_api_keys(keys)
+
+    # The full key is shown only once.
+    return {"success": True, "api_key": token}
+
+@app.get("/admin/api-keys")
+def list_api_keys(x_password: str = Header("")):
+    admin_check(x_password)
+
+    with KEY_LOCK:
+        keys = load_api_keys()
+        return {
+            "keys": [
+                {
+                    "id": h[:16],
+                    "name": v["name"],
+                    "created": v["created"],
+                    "used_today": v.get("used", 0),
+                    "revoked": v.get("revoked", False)
+                }
+                for h, v in keys.items()
+            ]
+        }
+
+@app.delete("/admin/api-keys/{key_id}")
+def revoke_api_key(
+    key_id: str,
+    x_password: str = Header("")
+):
+    admin_check(x_password)
+
+    with KEY_LOCK:
+        keys = load_api_keys()
+        found = False
+
+        for h, record in keys.items():
+            if h.startswith(key_id):
+                record["revoked"] = True
+                found = True
+
+        if not found:
+            raise HTTPException(404, "API key not found")
+
+        save_api_keys(keys)
+
+    return {"success": True, "revoked": True}
+
+@app.post("/v1/images/generations")
+def api_generate(
+    body: GenerateRequest,
+    authorization: str = Header("")
+):
+    owner = verify_api_key(authorization)
+
+    prompt = body.prompt.strip()
+    if not prompt:
+        raise HTTPException(400, "Prompt is required")
+    if len(prompt) > 500:
+        raise HTTPException(400, "Prompt maximum is 500 characters")
+
+    jid = uuid.uuid4().hex[:12]
+
+    jobs[jid] = {
+        "status": "running",
+        "log": [],
+        "data": {},
+        "screenshot": "",
+        "now": "Queued"
+    }
+
+    API_JOB_OWNERS[jid] = owner
+
+    if not DEEP_STARTED:
+        DEEP_STARTED.append(1)
+        threading.Thread(target=deep_worker, daemon=True).start()
+
+    DQ.put((jid, prompt))
+
+    return {
+        "id": jid,
+        "status": "queued",
+        "status_url": f"/v1/jobs/{jid}"
+    }
+
+@app.get("/v1/jobs/{jid}")
+def api_job_status(
+    jid: str,
+    authorization: str = Header("")
+):
+    owner = verify_job_owner(jid, authorization)
+
+    job = jobs.get(jid)
+    if not job:
+        raise HTTPException(404, "Job not found")
+
+    result = {
+        "id": jid,
+        "status": job.get("status"),
+        "progress": job.get("now", ""),
+        "error": job.get("log", [])[-1] if job.get("status") == "error" and job.get("log") else None
+    }
+
+    if job.get("status") == "done" and job.get("data", {}).get("image"):
+        result["image"] = (
+            "data:" + job["data"].get("mime", "image/png")
+            + ";base64," + job["data"]["image"]
+        )
+
+    return result
+
+def verify_job_owner(jid, authorization):
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Missing API key")
+
+    owner = key_hash(authorization[7:].strip())
+
+    if API_JOB_OWNERS.get(jid) != owner:
+        raise HTTPException(404, "Job not found")
+
+    with KEY_LOCK:
+        record = load_api_keys().get(owner)
+        if not record or record.get("revoked"):
+            raise HTTPException(401, "API key revoked")
+
+    return owner
+
+@app.get("/console")
+def api_console_page():
+    return FileResponse("static/console.html")
+
+# ===== END MULTI API KEY GATEWAY =====
