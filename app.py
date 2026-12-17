@@ -1306,3 +1306,21 @@ def sessions_list(x_password: str = Header("")):
 @app.get("/login")
 def login_page():
     return FileResponse("static/login.html")
+
+
+import urllib.request, urllib.parse, urllib.error
+
+@app.post("/api/v1/image")
+def make_image(t: DeepReq, x_password: str = Header("")):
+    if not PASSWORD:
+        raise HTTPException(503, "Set APP_PASSWORD first")
+    auth(x_password)
+    req = urllib.request.Request(
+        "https://api.deepai.org/api/text2img",
+        data=urllib.parse.urlencode({"text": t.prompt}).encode(),
+        headers={"api-key": os.getenv("DEEPAI_API_KEY", "")})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return {"url": json.load(r)["output_url"]}
+    except urllib.error.HTTPError as e:
+        raise HTTPException(502, e.read().decode()[:300])
